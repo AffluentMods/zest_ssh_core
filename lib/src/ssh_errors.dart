@@ -291,6 +291,25 @@ class SSHKeyDecryptError extends SSHKeyDecodeError {
   String get typeName => 'SSHKeyDecryptError';
 }
 
+/// A key whose private half is on a security key was asked to sign by
+/// itself: its key file holds no private key. Whoever has a way to the
+/// security key signs (OpenSSHSkKeyPair).
+class SSHKeyOnSecurityKeyError with SSHMessageError implements SSHError {
+  SSHKeyOnSecurityKeyError(this.keyType);
+
+  @override
+  String get message => 'The private key of $keyType is on a security key';
+
+  /// The key's type (sk-ssh-ed25519@openssh.com, ...).
+  final String keyType;
+
+  @override
+  String get typeName => 'SSHKeyOnSecurityKeyError';
+
+  @override
+  String toString() => '$typeName($message)';
+}
+
 /// Errors that happen when the library fails to open a channel.
 class SSHChannelOpenError implements SSHError {
   final int code;

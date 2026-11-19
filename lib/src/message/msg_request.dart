@@ -181,7 +181,9 @@ class SSH_Message_Request_Success extends SSHMessage {
   factory SSH_Message_Request_Success.decode(Uint8List bytes) {
     final reader = SSHMessageReader(bytes);
     reader.skip(1);
-    final requestData = reader.readToEnd();
+    // A copy: what is left of the packet, and not a view of the whole of it,
+    // which a reply kept would have kept with it.
+    final requestData = Uint8List.fromList(reader.readToEnd());
     return SSH_Message_Request_Success(requestData);
   }
 

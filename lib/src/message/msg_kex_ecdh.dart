@@ -70,8 +70,12 @@ class SSH_Message_KexECDH_Reply implements SSHMessage {
   Uint8List encode() {
     final writer = SSHMessageWriter();
     writer.writeUint8(messageId);
-    writer.writeString(ecdhPublicKey);
+    // In the order decode reads them and RFC 5656 section 4 gives them: the
+    // host key, the ephemeral key, the signature. The first two were written
+    // the other way round; a client only ever reads this message, so nothing
+    // met it (found in a security review of August 2026).
     writer.writeString(hostPublicKey);
+    writer.writeString(ecdhPublicKey);
     writer.writeString(signature);
     return writer.takeBytes();
   }

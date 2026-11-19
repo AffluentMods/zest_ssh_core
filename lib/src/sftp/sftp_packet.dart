@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:convert/convert.dart';
 import 'package:zest_ssh_core/src/sftp/sftp_file_attrs.dart';
 import 'package:zest_ssh_core/src/sftp/sftp_name.dart';
+import 'package:zest_ssh_core/src/sftp/sftp_name_bytes.dart';
 import 'package:zest_ssh_core/src/ssh_message.dart';
 
 //  SSH_FXP_INIT                1   init
@@ -145,7 +146,7 @@ class SftpOpenPacket implements SftpRequestPacket {
     final reader = SSHMessageReader(data);
     reader.readUint8(); // packet type
     final requestId = reader.readUint32();
-    final path = reader.readUtf8();
+    final path = reader.readSftpName();
     final flags = reader.readUint32();
     final attrs = SftpFileAttrs.readFrom(reader);
     return SftpOpenPacket(requestId, path, flags, attrs);
@@ -156,7 +157,7 @@ class SftpOpenPacket implements SftpRequestPacket {
     final writer = SSHMessageWriter();
     writer.writeUint8(packetType);
     writer.writeUint32(requestId);
-    writer.writeUtf8(path);
+    writer.writeSftpName(path);
     writer.writeUint32(flags);
     attrs.writeTo(writer);
     return writer.takeBytes();
@@ -317,7 +318,7 @@ class SftpLStatPacket implements SftpRequestPacket {
     final reader = SSHMessageReader(data);
     reader.readUint8(); // packet type
     final requestId = reader.readUint32();
-    final path = reader.readUtf8();
+    final path = reader.readSftpName();
     return SftpLStatPacket(requestId, path);
   }
 
@@ -326,7 +327,7 @@ class SftpLStatPacket implements SftpRequestPacket {
     final writer = SSHMessageWriter();
     writer.writeUint8(packetType);
     writer.writeUint32(requestId);
-    writer.writeUtf8(path);
+    writer.writeSftpName(path);
     return writer.takeBytes();
   }
 
@@ -385,7 +386,7 @@ class SftpSetStatPacket implements SftpRequestPacket {
     final reader = SSHMessageReader(data);
     reader.readUint8(); // packet type
     final requestId = reader.readUint32();
-    final path = reader.readUtf8();
+    final path = reader.readSftpName();
     final attributes = SftpFileAttrs.readFrom(reader);
     return SftpSetStatPacket(requestId, path, attributes);
   }
@@ -395,7 +396,7 @@ class SftpSetStatPacket implements SftpRequestPacket {
     final writer = SSHMessageWriter();
     writer.writeUint8(packetType);
     writer.writeUint32(requestId);
-    writer.writeUtf8(path);
+    writer.writeSftpName(path);
     attributes.writeTo(writer);
     return writer.takeBytes();
   }
@@ -457,7 +458,7 @@ class SftpOpenDirPacket implements SftpRequestPacket {
     final reader = SSHMessageReader(data);
     reader.readUint8(); // packet type
     final requestId = reader.readUint32();
-    final path = reader.readUtf8();
+    final path = reader.readSftpName();
     return SftpOpenDirPacket(requestId, path);
   }
 
@@ -466,7 +467,7 @@ class SftpOpenDirPacket implements SftpRequestPacket {
     final writer = SSHMessageWriter();
     writer.writeUint8(packetType);
     writer.writeUint32(requestId);
-    writer.writeUtf8(path);
+    writer.writeSftpName(path);
     return writer.takeBytes();
   }
 
@@ -523,7 +524,7 @@ class SftpRemovePacket implements SftpRequestPacket {
     final reader = SSHMessageReader(data);
     reader.readUint8(); // packet type
     final requestId = reader.readUint32();
-    final path = reader.readUtf8();
+    final path = reader.readSftpName();
     return SftpRemovePacket(requestId, path);
   }
 
@@ -532,7 +533,7 @@ class SftpRemovePacket implements SftpRequestPacket {
     final writer = SSHMessageWriter();
     writer.writeUint8(packetType);
     writer.writeUint32(requestId);
-    writer.writeUtf8(filename);
+    writer.writeSftpName(filename);
     return writer.takeBytes();
   }
 
@@ -558,7 +559,7 @@ class SftpMkdirPacket implements SftpRequestPacket {
     final reader = SSHMessageReader(data);
     reader.readUint8(); // packet type
     final requestId = reader.readUint32();
-    final path = reader.readUtf8();
+    final path = reader.readSftpName();
     final attributes = SftpFileAttrs.readFrom(reader);
     return SftpMkdirPacket(requestId, path, attributes);
   }
@@ -568,7 +569,7 @@ class SftpMkdirPacket implements SftpRequestPacket {
     final writer = SSHMessageWriter();
     writer.writeUint8(packetType);
     writer.writeUint32(requestId);
-    writer.writeUtf8(path);
+    writer.writeSftpName(path);
     attributes.writeTo(writer);
     return writer.takeBytes();
   }
@@ -593,7 +594,7 @@ class SftpRmdirPacket implements SftpRequestPacket {
     final reader = SSHMessageReader(data);
     reader.readUint8(); // packet type
     final requestId = reader.readUint32();
-    final path = reader.readUtf8();
+    final path = reader.readSftpName();
     return SftpRmdirPacket(requestId, path);
   }
 
@@ -602,7 +603,7 @@ class SftpRmdirPacket implements SftpRequestPacket {
     final writer = SSHMessageWriter();
     writer.writeUint8(packetType);
     writer.writeUint32(requestId);
-    writer.writeUtf8(path);
+    writer.writeSftpName(path);
     return writer.takeBytes();
   }
 
@@ -626,7 +627,7 @@ class SftpRealpathPacket implements SftpRequestPacket {
     final reader = SSHMessageReader(data);
     reader.readUint8(); // packet type
     final requestId = reader.readUint32();
-    final path = reader.readUtf8();
+    final path = reader.readSftpName();
     return SftpRealpathPacket(requestId, path);
   }
 
@@ -635,7 +636,7 @@ class SftpRealpathPacket implements SftpRequestPacket {
     final writer = SSHMessageWriter();
     writer.writeUint8(packetType);
     writer.writeUint32(requestId);
-    writer.writeUtf8(path);
+    writer.writeSftpName(path);
     return writer.takeBytes();
   }
 
@@ -659,7 +660,7 @@ class SftpStatPacket implements SftpRequestPacket {
     final reader = SSHMessageReader(data);
     reader.readUint8(); // packet type
     final requestId = reader.readUint32();
-    final path = reader.readUtf8();
+    final path = reader.readSftpName();
     return SftpStatPacket(requestId, path);
   }
 
@@ -668,7 +669,7 @@ class SftpStatPacket implements SftpRequestPacket {
     final writer = SSHMessageWriter();
     writer.writeUint8(packetType);
     writer.writeUint32(requestId);
-    writer.writeUtf8(path);
+    writer.writeSftpName(path);
     return writer.takeBytes();
   }
 
@@ -694,8 +695,8 @@ class SftpRenamePacket implements SftpRequestPacket {
     final reader = SSHMessageReader(data);
     reader.readUint8(); // packet type
     final requestId = reader.readUint32();
-    final oldPath = reader.readUtf8();
-    final newPath = reader.readUtf8();
+    final oldPath = reader.readSftpName();
+    final newPath = reader.readSftpName();
     return SftpRenamePacket(requestId, oldPath, newPath);
   }
 
@@ -704,8 +705,8 @@ class SftpRenamePacket implements SftpRequestPacket {
     final writer = SSHMessageWriter();
     writer.writeUint8(packetType);
     writer.writeUint32(requestId);
-    writer.writeUtf8(oldPath);
-    writer.writeUtf8(newPath);
+    writer.writeSftpName(oldPath);
+    writer.writeSftpName(newPath);
     return writer.takeBytes();
   }
 
@@ -729,7 +730,7 @@ class SftpReadlinkPacket implements SftpRequestPacket {
     final reader = SSHMessageReader(data);
     reader.readUint8(); // packet type
     final requestId = reader.readUint32();
-    final path = reader.readUtf8();
+    final path = reader.readSftpName();
     return SftpReadlinkPacket(requestId, path);
   }
 
@@ -738,7 +739,7 @@ class SftpReadlinkPacket implements SftpRequestPacket {
     final writer = SSHMessageWriter();
     writer.writeUint8(packetType);
     writer.writeUint32(requestId);
-    writer.writeUtf8(path);
+    writer.writeSftpName(path);
     return writer.takeBytes();
   }
 
@@ -764,8 +765,8 @@ class SftpSymlinkPacket implements SftpRequestPacket {
     final reader = SSHMessageReader(data);
     reader.readUint8(); // packet type
     final requestId = reader.readUint32();
-    final linkPath = reader.readUtf8();
-    final targetPath = reader.readUtf8();
+    final linkPath = reader.readSftpName();
+    final targetPath = reader.readSftpName();
     return SftpSymlinkPacket(requestId, linkPath, targetPath);
   }
 
@@ -774,8 +775,8 @@ class SftpSymlinkPacket implements SftpRequestPacket {
     final writer = SSHMessageWriter();
     writer.writeUint8(packetType);
     writer.writeUint32(requestId);
-    writer.writeUtf8(linkPath);
-    writer.writeUtf8(targetPath);
+    writer.writeSftpName(linkPath);
+    writer.writeSftpName(targetPath);
     return writer.takeBytes();
   }
 
@@ -908,6 +909,11 @@ class SftpDataPacket implements SftpResponsePacket {
 class SftpNamePacket implements SftpResponsePacket {
   static const int packetType = 104;
 
+  /// The most names one packet is read for. A real server sends a hundred or
+  /// so at a time; one packet of the largest size can claim more than five
+  /// million, a gigabyte of memory before anybody has looked at them.
+  static const int maxNames = 1000000;
+
   @override
   final int requestId;
 
@@ -920,6 +926,9 @@ class SftpNamePacket implements SftpResponsePacket {
     reader.readUint8(); // packet type
     final requestId = reader.readUint32();
     final nameCount = reader.readUint32();
+    if (nameCount > maxNames) {
+      throw FormatException('An SFTP reply claims $nameCount names');
+    }
     final names = <SftpName>[];
     for (var i = 0; i < nameCount; i++) {
       final name = SftpName.readFrom(reader);

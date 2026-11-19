@@ -27,7 +27,7 @@ Future<SSHSocket> connectNativeSocket(
   return _SSHNativeSocket._(socket);
 }
 
-class _SSHNativeSocket implements SSHSocket {
+class _SSHNativeSocket implements SSHSocket, SSHSocketPeer {
   final Socket _socket;
 
   _SSHNativeSocket._(this._socket);
@@ -52,6 +52,16 @@ class _SSHNativeSocket implements SSHSocket {
   @override
   void destroy() {
     _socket.destroy();
+  }
+
+  @override
+  String? get remoteAddress {
+    try {
+      return _socket.remoteAddress.address;
+    } on SocketException {
+      // Closed already: the address is no longer known.
+      return null;
+    }
   }
 
   @override

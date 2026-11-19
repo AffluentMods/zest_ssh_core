@@ -143,7 +143,13 @@ void main() {
         fail('should have thrown');
       } catch (e) {
         expect(e, isA<SSHAuthAbortError>());
-        expect((e as SSHAuthAbortError).reason!, isA<SSHSocketError>());
+        // An HTTPS server reads our version line, finds no TLS in it and
+        // closes: a plain close, as OpenSSH's client meets it. Only where
+        // something of ours was still on its way did the close come back
+        // as a write that failed (the KEXINIT went with the version line
+        // until 3.3).
+        final reason = (e as SSHAuthAbortError).reason;
+        expect(reason == null || reason is SSHSocketError, isTrue, reason: '$reason');
       }
 
       client.close();

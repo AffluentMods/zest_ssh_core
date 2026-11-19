@@ -35,8 +35,16 @@ class SSHCipherChaCha20Poly1305 {
   final Uint8List _lengthKey;
 
   SSHCipherChaCha20Poly1305({required Uint8List key}) :
-    _mainKey = Uint8List.sublistView(key, 0, 32),
-    _lengthKey = Uint8List.sublistView(key, 32, 64) {
+    _mainKey = Uint8List.sublistView(_checked(key), 0, 32),
+    _lengthKey = Uint8List.sublistView(key, 32, 64);
+
+  /// [key], once its length is known to be right. Called before the key is
+  /// cut in two: the check stood in the constructor's body, after the cut,
+  /// so a key that was too short failed with a RangeError and not the
+  /// ArgumentError written for it (found in a security review of August
+  /// 2026). No caller passes another length: the key is derived at
+  /// [keySize].
+  static Uint8List _checked(Uint8List key) {
     if (key.length != keySize) {
       throw ArgumentError.value(
         key.length,
@@ -44,6 +52,7 @@ class SSHCipherChaCha20Poly1305 {
         'ChaCha20-Poly1305 requires exactly $keySize bytes',
       );
     }
+    return key;
   }
 
   /// Builds the 8-byte nonce from the packet sequence number.

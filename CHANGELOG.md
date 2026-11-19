@@ -3,7 +3,86 @@
 This is the changelog for `zest_ssh_core`. For the history of dartssh2 up to the fork point, see
 `CHANGELOG-dartssh2.md`.
 
-## Unreleased
+## 0.4.0 - 2026-11-20
+
+### Added
+
+- **`SSHClient.x11Filter`** decides, before the channel is confirmed, whether an `x11` channel the
+  server opens is taken, from where the server says the X client is. One that says no, or throws,
+  refuses it.
+
+### Security
+
+- **An `x11` channel is taken only where this connection asked for X11 forwarding.** Whenever
+  `onX11Forward` was set, every `x11` channel a server opened was confirmed and only then handed to
+  the handler, which could only close it: a server could open them on a connection that never sent
+  an `x11-req`. Now one is refused (administratively prohibited) unless a session of the connection
+  asked for X11 (`shell` or `execute` with `x11`, or `SSHChannel.sendX11Req`), the server did not
+  say no, and that session is still open; then `x11Filter` decides.
+- **Traces no longer show secrets of channel requests.** `SSH_Message_Channel_Request.toString()`
+  printed the `x11-req` cookie (the only lock between the host and the user's X display) and an
+  `env` request's value whole, so both were in every `printTrace` line for them. Each now shows as
+  `<redacted, N chars>`; the variable's name and the cookie's protocol are still there.
+
+## 0.3.0 - 2026-11-05
+
+### Added
+
+- **`SSHClient.runCapped`: a command read for no longer and no further than asked**, for a question
+  put to a host where the answer is a few lines. At its limit or its timeout the channel is closed
+  from this side. A timeout put on `run` stops only whoever waits: the channel stays open and its
+  window goes on opening, and what a hostile server sends piles up.
+- **`SSHSession.destroy`** ends a session at once whatever the server does; `close` asks.
+- **`SSHKeyPairAgent.onSigned`** says when a key signed something for the host an agent is forwarded
+  to, which it can ask for with no question.
+- **`SSHClient.rekeyPatience` and `maxBytesAwaitingKeys`**: an exchange of new keys after the first
+  that has not ended in 60 seconds, or more than 64 MiB of what is sent waiting for one, ends the
+  connection with an `SSHHandshakeError` that says so.
+
+### Changed
+
+- **`SSHClient.remoteVersion` is the server's version line as it is shown**: the characters a name
+  of the protocol can have and a few that words have, anything else as a question mark, at most 255
+  long; the errors that name it and `SSHEventVersionExchange` say it so. The line as it came still
+  goes into the exchange hash. It could be 10 KB of carriage returns, escapes and NULs, and went into
+  a session's details and its log as it came.
+- **A listing has a limit.** `SftpClient.listdir` ends with `SftpListingTooLongError` at 1,000,000
+  names or 256 MB of text (`maxNames`, `maxCharacters`) and lets go of the directory. A directory
+  with no end is the server's to claim. `readdir` has no limit: whoever reads it decides.
+
+### Fixed
+
+- **A reply to a request nobody made is dropped.** Every SSH_MSG_REQUEST_SUCCESS and FAILURE went into
+  the connection's queue of replies, each with a view of its whole packet, and every CHANNEL_SUCCESS
+  and FAILURE into its channel's: a server grew the memory as fast as it sent them, and they
+  answered the requests made after them (a remote forward, a keep-alive). What a yes carries is
+  copied out of its packet.
+- **New keys that do not come end the connection.** What is sent while new keys are exchanged waits
+  for them, and a server that never answered a proposal for new keys kept it waiting, without a
+  limit, for as long as the connection lasted. An upload's drain (`drainSocket`) ended at once
+  meanwhile, so the upload went on reading into the wait; it waits for the new keys now.
+- **A confirmation for a channel nobody opened makes no channel.** Each one did, with no limit, and
+  one could take the place of a channel that was open.
+- **A stream nobody reads keeps at most `SSHSession.maxUnreadBytes` (1 MB).** A server could fill the
+  memory through a command's standard error, which most callers do not read, for as long as the
+  other stream was read.
+- **`SftpNamePacket` refuses a packet that claims more than 1,000,000 names** before reading them.
+- **A forwarded agent's channel ends from this side after the host's EOF**, once what was asked is
+  answered (`SSHAgentChannel`). Nothing ended it, so each use of the agent on the host left a
+  channel open on both sides for as long as the connection lasted.
+- **A channel the server refuses to open gives its number back.** It was kept for as long as the
+  connection lasted, and after 65,535 refusals (a forward to a port where nothing listens, tried
+  again and again) the connection could open no channel at all.
+- **A file name that is no UTF-8 is asked for with the bytes the server listed.** `SftpName.filename`
+  and every path from a server keep each byte that is not UTF-8 as a character of U+10FE80 to
+  U+10FEFF, and every path sent writes those characters back as those bytes (`sftpNameOf`,
+  `sftpBytesOf`). A Latin-1 name such as `caf\xE9.txt` was read with U+FFFD, so it was listed and
+  could not be opened, downloaded, renamed or deleted. The long name is still only shown.
+- **What an SFTP client holds of the server's replies is bounded.** Past `SftpClient.maxHeldBytes`
+  (1 MB) of replies that came whole and wait to be handed out (32 a turn), the channel is read no
+  further until they are, so its window is not opened again and the server sends no more than what
+  is left of it. A server sending replies of a few bytes each made the client hold 47 MiB in 200
+  turns, without a bound.
 
 ## 0.2.2 - 2026-10-29
 
@@ -23,7 +102,7 @@ This is the changelog for `zest_ssh_core`. For the history of dartssh2 up to the
   said, is how long a client waits from the server's version for its SSH_MSG_KEXINIT; then the
   connection ends with `SSHHandshakeError(kexUnanswered: true)`, and not with a sign-in that ran out
   of time later. The SSH inspection of a SonicWall firewall (DPI-SSH, which answers with
-  `SSH-2.0-libssh_0.9.0`) did this to a client's default offer (a user, 28 October 2026). What is
+  `SSH-2.0-libssh_0.9.0`) did this to a client's default offer (seen 28 October 2026). What is
   offered is unchanged.
 
 ### Changed

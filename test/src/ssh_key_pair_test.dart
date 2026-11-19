@@ -302,7 +302,7 @@ MAA=
     // non-default KDF cost. `ssh-keygen -a 100` is common for hardened keys,
     // and those failed to load with
     // "OpenSSH key bcrypt rounds out of range: 100 (expected 1-64)".
-    // The ceiling is now 1000. See docs/security-audit-2026-08.md.
+    // The ceiling is now 1000 (since a security review of August 2026).
     Uint8List encodeKdf(int rounds) =>
         OpenSSHBcryptKdfOptions(Uint8List(16), rounds).encode();
 

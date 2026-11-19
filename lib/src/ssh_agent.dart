@@ -14,10 +14,15 @@ abstract class SSHAgentHandler {
 }
 
 class SSHKeyPairAgent implements SSHAgentHandler {
-  SSHKeyPairAgent(this._identities, {this.comment});
+  SSHKeyPairAgent(this._identities, {this.comment, this.onSigned});
 
   final List<SSHKeyPair> _identities;
   final String? comment;
+
+  /// A key here has signed something for whoever holds this agent's channel:
+  /// the host it is forwarded to, or anyone with root there. It can ask with no
+  /// question and no trace on this side, so this is the trace.
+  final void Function()? onSigned;
 
   @override
   Future<Uint8List> handleRequest(Uint8List request) async {
@@ -66,6 +71,7 @@ class SSHKeyPairAgent implements SSHAgentHandler {
       // the requester gets a plain failure and can try its next key.
       return _failure();
     }
+    onSigned?.call();
     final writer = SSHMessageWriter();
     writer.writeUint8(SSHAgentProtocol.signResponse);
     writer.writeString(signature.encode());
@@ -163,8 +169,27 @@ class SSHAgentChannel {
   bool _processing = false;
   bool _aborted = false;
 
+  /// The host said EOF: the program on the host that used the agent closed
+  /// its socket.
+  bool _hostEnded = false;
+  bool _ended = false;
+
   void _handleDone() {
     _subscription?.cancel();
+    _hostEnded = true;
+    if (!_processing) _end();
+  }
+
+  /// Ends this side once the host has and what it asked is answered: the
+  /// answers go first, then EOF and CLOSE (the channel sends them as its
+  /// sink closes, the host's side being closed already). Nothing ended this
+  /// side, so each use of the agent on the host left a channel open on both
+  /// sides for as long as the connection lasted.
+  void _end() {
+    if (_aborted || _ended) return;
+    _ended = true;
+    _buffer = Uint8List(0);
+    unawaited(_channel.sink.close());
   }
 
   void _handleData(SSHChannelData data) {
@@ -193,7 +218,10 @@ class SSHAgentChannel {
   void _drainRequests() {
     if (_processing) return;
     _processing = true;
-    _processQueue().whenComplete(() => _processing = false);
+    _processQueue().whenComplete(() {
+      _processing = false;
+      if (_hostEnded) _end();
+    });
   }
 
   Future<void> _processQueue() async {

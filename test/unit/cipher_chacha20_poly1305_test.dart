@@ -273,4 +273,25 @@ void main() {
       expect(decrypted, fullPayload);
     });
   });
+
+  // A security review of August 2026 found that the length was checked
+  // after the key had been cut in two, so a short key failed as a RangeError.
+  group('the key must be 64 bytes, said as an ArgumentError', () {
+    for (final length in [0, 31, 32, 63, 65, 128]) {
+      test('a key of $length bytes', () {
+        // A RangeError is an ArgumentError too: it is the one written for
+        // the key that is wanted, with the size it must have.
+        expect(
+          () => SSHCipherChaCha20Poly1305(key: Uint8List(length)),
+          throwsA(isA<ArgumentError>()
+              .having((e) => e is RangeError, 'a RangeError', isFalse)
+              .having((e) => e.name, 'names', 'key')
+              .having((e) => '${e.message}', 'says', contains('exactly 64 bytes'))),
+        );
+      });
+    }
+    test('a key of 64 bytes is taken', () {
+      expect(SSHCipherChaCha20Poly1305(key: Uint8List(64)), isNotNull);
+    });
+  });
 }

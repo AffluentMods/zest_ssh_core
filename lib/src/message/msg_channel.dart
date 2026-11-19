@@ -996,15 +996,22 @@ class SSH_Message_Channel_Request implements SSHMessage {
     return writer.takeBytes();
   }
 
+  /// What a trace shows of a secret: that there was one, and its length.
+  static String _redacted(String? secret) => secret == null ? 'null' : '<redacted, ${secret.length} chars>';
+
+  /// What is said of the request in a trace or a log. The X11 cookie (the
+  /// only lock between the host and the user's X display) and an
+  /// environment variable's value (a token, a password) are never in it:
+  /// a trace is built before anything redacts it.
   @override
   String toString() {
     switch (requestType) {
       case 'pty-req':
         return 'SSH_Message_Channel_Request(recipientChannel: $recipientChannel, requestType: $requestType, wantReply: $wantReply, termType: $termType, termWidth: $termWidth, termHeight: $termHeight, termPixelWidth: $termPixelWidth, termPixelHeight: $termPixelHeight, termModes: $termModes)';
       case 'x11-req':
-        return 'SSH_Message_Channel_Request(recipientChannel: $recipientChannel, requestType: $requestType, wantReply: $wantReply, singleConnection: $singleConnection, x11AuthenticationProtocol: $x11AuthenticationProtocol, x11AuthenticationCookie: $x11AuthenticationCookie, x11ScreenNumber: $x11ScreenNumber)';
+        return 'SSH_Message_Channel_Request(recipientChannel: $recipientChannel, requestType: $requestType, wantReply: $wantReply, singleConnection: $singleConnection, x11AuthenticationProtocol: $x11AuthenticationProtocol, x11AuthenticationCookie: ${_redacted(x11AuthenticationCookie)}, x11ScreenNumber: $x11ScreenNumber)';
       case 'env':
-        return 'SSH_Message_Channel_Request(recipientChannel: $recipientChannel, requestType: $requestType, wantReply: $wantReply, variableName: $variableName, variableValue: $variableValue)';
+        return 'SSH_Message_Channel_Request(recipientChannel: $recipientChannel, requestType: $requestType, wantReply: $wantReply, variableName: $variableName, variableValue: ${_redacted(variableValue)})';
       case 'shell':
         return 'SSH_Message_Channel_Request(recipientChannel: $recipientChannel, requestType: $requestType, wantReply: $wantReply)';
       case 'exec':

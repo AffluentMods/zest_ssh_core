@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import 'dart:typed_data';
 
+import 'package:zest_ssh_core/src/sftp/sftp_name_bytes.dart';
 import 'package:zest_ssh_core/src/sftp/sftp_packet.dart';
 import 'package:zest_ssh_core/src/ssh_message.dart';
 
@@ -39,7 +40,7 @@ class SftpStatVfsRequest extends SftpExtendedRequest {
 
   @override
   void writeTo(SSHMessageWriter writer) {
-    writer.writeUtf8(path);
+    writer.writeSftpName(path);
   }
 }
 
@@ -72,8 +73,8 @@ class SftpPosixRenameRequest extends SftpExtendedRequest {
 
   @override
   void writeTo(SSHMessageWriter writer) {
-    writer.writeUtf8(oldPath);
-    writer.writeUtf8(newPath);
+    writer.writeSftpName(oldPath);
+    writer.writeSftpName(newPath);
   }
 }
 

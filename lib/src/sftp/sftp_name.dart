@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import 'package:zest_ssh_core/src/sftp/sftp_file_attrs.dart';
+import 'package:zest_ssh_core/src/sftp/sftp_name_bytes.dart';
 import 'package:zest_ssh_core/src/ssh_message.dart';
 
 class SftpName {
@@ -16,7 +17,10 @@ class SftpName {
   });
 
   factory SftpName.readFrom(SSHMessageReader reader) {
-    final filename = reader.readUtf8(allowMalformed: true);
+    // Its bytes as they are, where they are no UTF-8 (sftp_name_bytes.dart):
+    // what is asked for with this name is the file the server listed. The
+    // long name is only shown.
+    final filename = reader.readSftpName();
     final longname = reader.readUtf8(allowMalformed: true);
     final attr = SftpFileAttrs.readFrom(reader);
     return SftpName(
@@ -27,7 +31,7 @@ class SftpName {
   }
 
   void writeTo(SSHMessageWriter writer) {
-    writer.writeUtf8(filename);
+    writer.writeSftpName(filename);
     writer.writeUtf8(longname);
     attr.writeTo(writer);
   }

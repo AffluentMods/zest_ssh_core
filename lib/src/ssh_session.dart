@@ -52,7 +52,19 @@ class SSHSession {
         .pipe(_channel.sink);
   }
 
+  /// How much of what the server sends on a stream nobody listens to is kept
+  /// for whoever comes to listen; the rest is dropped. Someone who wants a
+  /// stream listens as soon as they have the session, so this is what can
+  /// arrive before them. For a stream nobody ever reads (most commands' standard
+  /// error) nothing else stopped a server from filling the app's memory: the
+  /// window goes on opening as long as the other stream is read.
+  static const int maxUnreadBytes = 1024 * 1024;
+
   final SSHChannel _channel;
+
+  /// What is kept unread, of [stdout] and of [stderr].
+  var _unreadStdout = 0;
+  var _unreadStderr = 0;
 
   int? _exitCode;
 
@@ -106,8 +118,17 @@ class SSHSession {
   }
 
   /// Close the session. After this call, the session is no longer usable.
+  ///
+  /// This asks: a server that goes on sending goes on being read. [destroy]
+  /// does not ask.
   void close() {
     _channel.close();
+  }
+
+  /// Ends the session at once, in both directions, whatever the server does:
+  /// nothing more it sends is read, and its window is not opened again.
+  void destroy() {
+    _channel.destroy();
   }
 
   /// Deliver [signal] to the remote process. Some implementations may not
@@ -144,8 +165,16 @@ class SSHSession {
   void _handleChannelData(SSHChannelData data) {
     switch (data.type) {
       case null:
+        if (!_stdoutController.hasListener) {
+          if (_unreadStdout + data.bytes.length > maxUnreadBytes) return;
+          _unreadStdout += data.bytes.length;
+        }
         return _stdoutController.add(data.bytes);
       case SSHChannelExtendedDataType.stderr:
+        if (!_stderrController.hasListener) {
+          if (_unreadStderr + data.bytes.length > maxUnreadBytes) return;
+          _unreadStderr += data.bytes.length;
+        }
         return _stderrController.add(data.bytes);
     }
   }

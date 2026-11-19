@@ -48,6 +48,27 @@ class SftpNotSftpError implements SftpError {
   }
 }
 
+/// A directory's listing went past what is taken of one
+/// ([SftpClient.listdir]): nothing of it is given.
+class SftpListingTooLongError implements SftpError {
+  /// The directory.
+  final String path;
+
+  /// The most names that are taken.
+  final int maxNames;
+
+  SftpListingTooLongError(this.path, this.maxNames);
+
+  @override
+  String get message =>
+      'The listing of "$path" goes past the most that is taken of one folder ($maxNames names)';
+
+  @override
+  String toString() {
+    return 'SftpListingTooLongError: $message';
+  }
+}
+
 class SftpStatusError implements SftpError {
   final int code;
 

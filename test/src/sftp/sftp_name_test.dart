@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:zest_ssh_core/src/sftp/sftp_file_attrs.dart';
 import 'package:zest_ssh_core/src/sftp/sftp_name.dart';
+import 'package:zest_ssh_core/src/sftp/sftp_name_bytes.dart';
 import 'package:zest_ssh_core/src/ssh_message.dart';
 import 'package:test/test.dart';
 
@@ -38,7 +39,10 @@ void main() {
     final reader = SSHMessageReader(writer.takeBytes());
     final decoded = SftpName.readFrom(reader);
 
-    expect(decoded.filename, 'fo\uFFFDo');
+    // The name keeps its bytes, so it is asked for as it was listed
+    // (sftp_name_bytes_test); the long name is only shown.
+    expect(decoded.filename, 'fo${String.fromCharCode(sftpRawByteBase + 0x80)}o');
+    expect(sftpBytesOf(decoded.filename), [0x66, 0x6f, 0x80, 0x6f]);
     expect(decoded.longname, 'ls\uFFFD');
     expect(decoded.attr.size, isNull);
   });

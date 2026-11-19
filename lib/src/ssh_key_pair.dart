@@ -235,6 +235,12 @@ class OpenSSHKeyPairs {
         case 'ecdsa-sha2-nistp521':
           keypairs.add(OpenSSHEcdsaKeyPair.readFrom(reader));
           break;
+        case OpenSSHSkKeyPair.ed25519Type:
+        case OpenSSHSkKeyPair.ecdsaType:
+          // A security key's key file: no private key in it (it cannot sign
+          // by itself), but everything whoever reaches the key signs with.
+          keypairs.add(OpenSSHSkKeyPair.readFrom(type, reader));
+          break;
         default:
           throw UnsupportedError('Unsupported key type: $type');
       }
@@ -494,6 +500,144 @@ class OpenSSHEd25519KeyPair with OpenSSHKeyPair {
   @override
   String toString() {
     return 'OpenSSHEd25519KeyPair(comment: "$comment")';
+  }
+}
+
+/// An OpenSSH security key ("sk") key as its key file holds it (OpenSSH's
+/// PROTOCOL.u2f): the public key, the application it was made for ("ssh:"
+/// unless the person chose another), the flags it was made with and the key
+/// handle the security key is asked by.
+///
+/// The file holds no private key: that never leaves the security key. So
+/// this cannot sign, and says so ([SSHKeyOnSecurityKeyError]); whoever has
+/// a way to the security key signs with these parts (the system's SSH agent
+/// on a computer; the app's own conversation with the key on a phone).
+class OpenSSHSkKeyPair with OpenSSHKeyPair {
+  static const ed25519Type = 'sk-ssh-ed25519@openssh.com';
+  static const ecdsaType = 'sk-ecdsa-sha2-nistp256@openssh.com';
+
+  /// The flags a key is made with (OpenSSH's sk-api.h).
+  static const int flagUserPresenceRequired = 0x01;
+  static const int flagUserVerificationRequired = 0x04;
+  static const int flagResidentKey = 0x20;
+
+  /// Whether [type] is a security key's.
+  static bool isSkType(String type) => type == ed25519Type || type == ecdsaType;
+
+  OpenSSHSkKeyPair({
+    required this.type,
+    required Uint8List publicKey,
+    required this.application,
+    required this.flags,
+    required Uint8List keyHandle,
+    Uint8List? reserved,
+    this.comment = '',
+  })  : publicKey = Uint8List.fromList(publicKey),
+        keyHandle = Uint8List.fromList(keyHandle),
+        reserved = Uint8List.fromList(reserved ?? const []) {
+    if (type == ed25519Type) {
+      if (publicKey.length != 32) throw SSHKeyDecodeError('An Ed25519 security key\'s public key is 32 bytes');
+    } else if (type == ecdsaType) {
+      if (publicKey.length != 65 || publicKey[0] != 0x04) {
+        throw SSHKeyDecodeError('A P-256 security key\'s public key is an uncompressed point');
+      }
+    } else {
+      throw SSHKeyDecodeError('Not a security key type: $type');
+    }
+    if (application.isEmpty) throw SSHKeyDecodeError('A security key\'s key names its application');
+    if (keyHandle.isEmpty) throw SSHKeyDecodeError('A security key\'s key has a key handle');
+    if (flags < 0 || flags > 0xff) throw SSHKeyDecodeError('A security key\'s flags are one byte');
+  }
+
+  /// The key after its type name in a key file's private part.
+  factory OpenSSHSkKeyPair.readFrom(String type, SSHMessageReader reader) {
+    final Uint8List publicKey;
+    if (type == ecdsaType) {
+      final curve = reader.readUtf8();
+      if (curve != 'nistp256') throw SSHKeyDecodeError('A security key on a curve other than nistp256: $curve');
+      publicKey = reader.readString();
+    } else {
+      publicKey = reader.readString();
+    }
+    final application = reader.readUtf8();
+    final flags = reader.readUint8();
+    final keyHandle = reader.readString();
+    final reserved = reader.readString();
+    final comment = reader.readUtf8();
+    return OpenSSHSkKeyPair(
+      type: type,
+      publicKey: publicKey,
+      application: application,
+      flags: flags,
+      keyHandle: keyHandle,
+      reserved: reserved,
+      comment: comment,
+    );
+  }
+
+  @override
+  final String type;
+
+  @override
+  String get name => type;
+
+  /// Ed25519: the 32 bytes. P-256: the point, uncompressed (04, x, y).
+  final Uint8List publicKey;
+
+  final String application;
+
+  final int flags;
+
+  final Uint8List keyHandle;
+
+  final Uint8List reserved;
+
+  final String comment;
+
+  /// Whether the security key waits for a touch before it signs.
+  bool get touchRequired => flags & flagUserPresenceRequired != 0;
+
+  /// Whether the security key asks for its PIN or a fingerprint each time.
+  bool get verifyRequired => flags & flagUserVerificationRequired != 0;
+
+  @override
+  SSHHostKey toPublicKey() => SSHSkPublicKey(type: type, publicKey: publicKey, application: application);
+
+  @override
+  SSHSignature sign(Uint8List data) => throw SSHKeyOnSecurityKeyError(type);
+
+  @override
+  void writeTo(SSHMessageWriter writer) {
+    if (type == ecdsaType) writer.writeUtf8('nistp256');
+    writer.writeString(publicKey);
+    writer.writeUtf8(application);
+    writer.writeUint8(flags);
+    writer.writeString(keyHandle);
+    writer.writeString(reserved);
+    writer.writeUtf8(comment);
+  }
+
+  @override
+  String toString() => 'OpenSSHSkKeyPair($type, comment: "$comment")';
+}
+
+/// The public half of a security key's key, as a server's authorized_keys
+/// holds it: the type, (for P-256) the curve, the key, the application.
+class SSHSkPublicKey implements SSHHostKey {
+  SSHSkPublicKey({required this.type, required this.publicKey, required this.application});
+
+  final String type;
+  final Uint8List publicKey;
+  final String application;
+
+  @override
+  Uint8List encode() {
+    final writer = SSHMessageWriter();
+    writer.writeUtf8(type);
+    if (type == OpenSSHSkKeyPair.ecdsaType) writer.writeUtf8('nistp256');
+    writer.writeString(publicKey);
+    writer.writeUtf8(application);
+    return writer.takeBytes();
   }
 }
 

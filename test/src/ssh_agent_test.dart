@@ -25,6 +25,16 @@ class _RecordingAgentHandler implements SSHAgentHandler {
   }
 }
 
+/// An agent whose answer takes as long as [_answer] does.
+class _SlowAgentHandler implements SSHAgentHandler {
+  _SlowAgentHandler(this._answer);
+
+  final Future<Uint8List> _answer;
+
+  @override
+  Future<Uint8List> handleRequest(Uint8List request) => _answer;
+}
+
 /// Like a hardware token or a key held by a local agent: it can only sign
 /// asynchronously, and [sign] throws.
 class _AsyncOnlyKey extends SSHKeyPair {
@@ -357,6 +367,68 @@ void main() {
     expect(dataMessages, isEmpty);
 
     controller.destroy();
+  });
+
+  // The program on the host that used the agent (ssh-add -l, git, ssh to a
+  // third host) closes its socket and the host says EOF. Nothing ended this
+  // side, so the channel stayed open on both sides for as long as the
+  // connection lasted, one more for every use of the agent.
+  group('SSHAgentChannel after the host says EOF', () {
+    late List<SSHMessage> sent;
+    late SSHChannelController controller;
+
+    setUp(() {
+      sent = [];
+      controller = SSHChannelController(
+        localId: 1,
+        localMaximumPacketSize: 32768,
+        localInitialWindowSize: 2 * 1024 * 1024,
+        remoteId: 7,
+        remoteMaximumPacketSize: 32768,
+        remoteInitialWindowSize: 2 * 1024 * 1024,
+        sendMessage: sent.add,
+      );
+    });
+    tearDown(() => controller.destroy());
+
+    Uint8List frame(int type) => (SSHMessageWriter()
+          ..writeUint32(1)
+          ..writeUint8(type))
+        .takeBytes();
+
+    List<Type> kinds() => [
+          for (final m in sent)
+            if (m is! SSH_Message_Channel_Window_Adjust) m.runtimeType,
+        ];
+
+    test('ends its side: EOF and CLOSE after the answer', () async {
+      SSHAgentChannel(controller.channel, _RecordingAgentHandler(Uint8List.fromList([SSHAgentProtocol.failure])));
+      controller.handleMessage(SSH_Message_Channel_Data(recipientChannel: 1, data: frame(SSHAgentProtocol.requestIdentities)));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(kinds(), [SSH_Message_Channel_Data]);
+
+      controller.handleMessage(SSH_Message_Channel_EOF(recipientChannel: 1));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(kinds(), [SSH_Message_Channel_Data, SSH_Message_Channel_EOF, SSH_Message_Channel_Close]);
+      expect((sent.last as SSH_Message_Channel_Close).recipientChannel, 7);
+      await controller.channel.done.timeout(const Duration(seconds: 1));
+    });
+
+    test('a request still being answered when the host says EOF is answered first', () async {
+      final answer = Completer<Uint8List>();
+      SSHAgentChannel(controller.channel, _SlowAgentHandler(answer.future));
+      // The request and EOF at once: a program that writes its request and
+      // shuts its side of the socket.
+      controller.handleMessage(SSH_Message_Channel_Data(recipientChannel: 1, data: frame(SSHAgentProtocol.requestIdentities)));
+      controller.handleMessage(SSH_Message_Channel_EOF(recipientChannel: 1));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(kinds(), isEmpty, reason: 'nothing ends before the answer');
+
+      answer.complete(Uint8List.fromList([SSHAgentProtocol.failure]));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(kinds(), [SSH_Message_Channel_Data, SSH_Message_Channel_EOF, SSH_Message_Channel_Close]);
+    });
   });
 
   group('forwarding keys that are not plain software keys', () {

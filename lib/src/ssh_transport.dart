@@ -131,8 +131,6 @@ class SSHTransport {
   /// hold what it said.
   final void Function()? onExtInfo;
 
-  final bool disableHostkeyVerification;
-
   /// A [Future] that completes when the transport is closed, or when an error
   /// occurs. After this [Future] completes, [isClosed] will be true and no
   /// more data can be sent or received.
@@ -143,7 +141,19 @@ class SSHTransport {
 
   /// Identification string sent by the other side. For example, "SSH-2.0-OpenSSH_7.4p1".
   /// May be `null` if the handshake has not yet completed.
-  String? get remoteVersion => _remoteVersion;
+  ///
+  /// As it is shown, not as it came: the characters a name of the protocol
+  /// can have and a few that words have, anything else as a question mark,
+  /// and no more than 255 ([_shownVersion]). The line as it came is kept for
+  /// the exchange hash alone.
+  String? get remoteVersion => _remoteVersionShown;
+
+  /// The server's host key as the first key exchange verified it; null until
+  /// then. (A copy: what the transport compares a re-key against is its own.)
+  Uint8List? get verifiedHostKey {
+    final key = _verifiedHostKey;
+    return key == null ? null : Uint8List.fromList(key);
+  }
 
   SSHTransport(
     this.socket, {
@@ -160,10 +170,11 @@ class SSHTransport {
     this.onKexCompleted,
     this.onHostKeyReceived,
     this.onExtInfo,
-    this.disableHostkeyVerification = false,
     this.rekeyAfterBytes = defaultRekeyAfterBytes,
     this.rekeyAfterPackets = defaultRekeyAfterPackets,
     this.kexInitPatience = defaultKexInitPatience,
+    this.rekeyPatience = defaultRekeyPatience,
+    this.maxBytesAwaitingKeys = defaultMaxBytesAwaitingKeys,
   })  : assert(rekeyAfterBytes > 0),
         assert(rekeyAfterPackets > 0) {
     _initSocket();
@@ -182,6 +193,57 @@ class SSHTransport {
   /// [kexInitPatience] where nothing is said.
   static const defaultKexInitPatience = Duration(seconds: 10);
 
+  /// How long an exchange of new keys after the first may take, from the
+  /// proposal of either side to the new keys, before the connection is ended
+  /// with an [SSHHandshakeError] that says so. What the session sends waits
+  /// for the new keys meanwhile: a server that never answered a proposal for
+  /// new keys kept all of it waiting for as long as the connection lasted (a
+  /// security review, November 2026).
+  final Duration rekeyPatience;
+
+  /// [rekeyPatience] where nothing is said.
+  static const defaultRekeyPatience = Duration(seconds: 60);
+
+  /// The most of what the session sends (packets, in bytes) that waits for
+  /// new keys; past it the connection is ended with an [SSHHandshakeError].
+  /// An upload waits for the new keys itself ([drainSocket]); what else is
+  /// sent meanwhile is bounded by its channel's window, which the server
+  /// sets.
+  final int maxBytesAwaitingKeys;
+
+  /// [maxBytesAwaitingKeys] where nothing is said: 64 MiB.
+  static const defaultMaxBytesAwaitingKeys = 64 * 1024 * 1024;
+
+  /// Ends the connection once [rekeyPatience] is over, from the start of an
+  /// exchange of new keys after the first until its end.
+  Timer? _rekeyWait;
+
+  /// Completes when the exchange in progress ends (or the connection does),
+  /// for [drainSocket], which waits for it; null where nobody waits.
+  Completer<void>? _keysChanged;
+
+  void _stopRekeyWait() {
+    _rekeyWait?.cancel();
+    _rekeyWait = null;
+  }
+
+  /// Wakes whoever waits in [drainSocket] for the exchange to end.
+  void _keysChangeOver() {
+    final waiting = _keysChanged;
+    _keysChanged = null;
+    if (waiting != null && !waiting.isCompleted) waiting.complete();
+  }
+
+  void _rekeyNotDone() {
+    _rekeyWait = null;
+    if (isClosed) return;
+    printDebug?.call('SSHTransport: new keys did not come in ${rekeyPatience.inSeconds}s');
+    closeWithError(SSHHandshakeError(
+      'New keys were asked for and the exchange did not end in ${rekeyPatience.inSeconds} seconds: '
+      'the server stopped answering, and what was typed or sent meanwhile was not sent',
+    ));
+  }
+
   /// Ends the connection once [kexInitPatience] is over: from the server's
   /// version until its first proposal (client only).
   Timer? _kexInitWait;
@@ -196,7 +258,7 @@ class SSHTransport {
     if (isClosed) return;
     printDebug?.call('SSHTransport: no KEXINIT from the server in ${kexInitPatience.inSeconds}s');
     closeWithError(SSHHandshakeError(
-      'The server sent its version ($_remoteVersion) and then no key exchange '
+      'The server sent its version ($_remoteVersionShown) and then no key exchange '
       'proposal in ${kexInitPatience.inSeconds} seconds',
       kexUnanswered: true,
     ));
@@ -244,6 +306,16 @@ class SSHTransport {
   /// May be `null` if the handshake has not yet completed.
   /// This is kept to compute [_exchangeHash]
   String? _remoteVersion;
+
+  /// [_remoteVersion] as it is shown and said ([_shownVersion]).
+  String? _remoteVersionShown;
+
+  /// A version line of the other side's as it is shown and goes into an
+  /// error: it may be up to 10 KB of anything but a line feed (a carriage
+  /// return, an escape, a NUL), and went into the session's details and
+  /// the connection log as it came (a security review, November 2026).
+  /// Filtered as [_asSaid] does, and no longer than RFC 4253's 255.
+  static String _shownVersion(String line) => _asSaid(line, 252);
 
   /// Payload of the [SSH_Message_KexInit] sent by us. Kept to compute the
   /// exchange hash.
@@ -422,7 +494,7 @@ class SSHTransport {
   bool _localNewKeysOwed = false;
 
   /// Tracks the last sequence number used for an inbound ChaCha20-Poly1305
-  /// packet. Used to enforce strict monotonicity (Finding 1.2).
+  /// packet. Used to enforce strict monotonicity (from a security review).
   int? _lastRemoteChaChaSeq;
 
   /// Cryptographically secure RNG used for padding bytes.
@@ -462,7 +534,16 @@ class SSHTransport {
   /// product) send buffer keeps the pipe full in the meantime, so throughput
   /// is unaffected. Packets written while the drain is in flight keep their
   /// order: they are queued and handed to the sink the moment it completes.
+  ///
+  /// While new keys are being exchanged nothing goes to the socket: what is
+  /// sent waits for them ([_rekeyPendingPackets]). So a drain waits for the
+  /// exchange to end first, and an upload with it, rather than heap up its
+  /// file in memory meanwhile (found in a security review).
   Future<void> drainSocket() {
+    if (_kexInProgress && !_isInitialKex && !isClosed) {
+      final waiting = (_keysChanged ??= Completer<void>()).future;
+      return waiting.then((_) => isClosed ? null : drainSocket());
+    }
     final inFlight = _drainFuture;
     if (inFlight != null) return inFlight;
     Future<void> flushed;
@@ -495,6 +576,9 @@ class SSHTransport {
   /// Packets queued during key exchange that will be sent after NEW_KEYS
   final List<Uint8List> _rekeyPendingPackets = [];
 
+  /// How many bytes [_rekeyPendingPackets] holds.
+  var _rekeyPendingBytes = 0;
+
   void sendPacket(Uint8List data) {
     if (isClosed) {
       throw SSHStateError('Transport is closed');
@@ -506,6 +590,13 @@ class SSHTransport {
     // runs BEFORE the cleartext guard below, which only concerns packets we
     // are about to actually transmit.
     if (_kexInProgress && !_shouldBypassRekeyBuffer(data)) {
+      if (_rekeyPendingBytes + data.length > maxBytesAwaitingKeys) {
+        closeWithError(SSHHandshakeError(
+          'More than ${maxBytesAwaitingKeys >> 20} MiB waited for new keys that did not come',
+        ));
+        return;
+      }
+      _rekeyPendingBytes += data.length;
       _rekeyPendingPackets.add(Uint8List.fromList(data));
       return;
     }
@@ -774,10 +865,12 @@ class SSHTransport {
     printDebug?.call('SSHTransport.close');
     if (isClosed) return;
     _stopKexInitWait();
+    _stopRekeyWait();
     final said = _sayGoodbye();
     _socketSubscription?.cancel();
     _socketSubscription = null;
     _doneCompleter.complete();
+    _keysChangeOver();
     if (!said) {
       socket.destroy();
       return;
@@ -814,9 +907,11 @@ class SSHTransport {
     printDebug?.call('SSHTransport.closeWithError $error');
     if (isClosed) return;
     _stopKexInitWait();
+    _stopRekeyWait();
     _socketSubscription?.cancel();
     _socketSubscription = null;
     _doneCompleter.completeError(error, stackTrace ?? StackTrace.current);
+    _keysChangeOver();
     socket.destroy();
   }
 
@@ -928,18 +1023,22 @@ class SSHTransport {
     if (!(versionString.startsWith('SSH-2.0-') ||
         versionString.startsWith('SSH-1.99-'))) {
       _writeToSocket(latin1.encode('Protocol mismatch\r\n'));
-      throw SSHHandshakeError('Invalid version: $versionString');
+      throw SSHHandshakeError('Invalid version: ${_shownVersion(versionString)}');
     }
 
-    printTrace?.call('<- $socket: $versionString');
-    printDebug?.call('SSHTransport._remoteVersion = "$versionString"');
+    final shown = _shownVersion(versionString);
+    printTrace?.call('<- $socket: $shown');
+    printDebug?.call('SSHTransport._remoteVersion = "$shown"');
     _remoteVersion = versionString;
+    _remoteVersionShown = shown;
 
-    onVersionExchange?.call(_localVersion, versionString);
+    onVersionExchange?.call(_localVersion, shown);
 
-    if (isServer) {
-      _sendKexInit();
-    } else {
+    // Our proposal goes now that the other side has spoken (a client's too:
+    // see [_startHandshake]), and before any of what came behind its
+    // version is looked at, so its own KEXINIT finds ours sent.
+    _sendKexInit();
+    if (isClient) {
       _kexInitWait = Timer(kexInitPatience, _kexInitNotCome);
     }
 
@@ -1238,7 +1337,7 @@ class SSHTransport {
   Uint8List? _consumeChaChaPacket() {
     final chacha = _remoteChaCha!;
 
-    // Enforce monotonically increasing sequence numbers (Finding 1.2).
+    // Enforce monotonically increasing sequence numbers (from a security review).
     final currentSeq = _remotePacketSN.value;
     if (_lastRemoteChaChaSeq != null && currentSeq <= _lastRemoteChaChaSeq!) {
       throw SSHPacketError(
@@ -1476,11 +1575,20 @@ class SSHTransport {
     if (!expectedMac.equals(actualMac)) throw _damagedPacket();
   }
 
+  /// Sends our version line, and nothing else until the other side's
+  /// version has come ([_processVersionExchange]). A client sent its
+  /// proposal for the key exchange (KEXINIT) straight behind its version,
+  /// before the server had said anything; OpenSSH waits for the server's
+  /// version first. A VPS behind a provider's filter (VirtFusion, OpenSSH
+  /// 9.6, 3 November 2026) took our version line and never our KEXINIT,
+  /// and the connection ran out of time.
   void _startHandshake() {
     _writeToSocket(latin1.encode('$_localVersion\r\n'));
 
     if (isClient) {
-      _sendKexInit();
+      // The exchange is under way from here, as it was when the proposal
+      // went at once: anything sent before it ends waits for the keys.
+      _kexInProgress = true;
     }
   }
 
@@ -1880,6 +1988,7 @@ class SSHTransport {
     // Mark that a new key-exchange round has started from our side.
     _kexInProgress = true;
     _sentKexInit = true;
+    if (!_isInitialKex) _rekeyWait ??= Timer(rekeyPatience, _rekeyNotDone);
 
     // Advertise strict KEX extension (Terrapin / CVE-2023-48795 mitigation)
     // during the initial key exchange only. The extension indicator is a
@@ -2414,19 +2523,25 @@ class SSHTransport {
       sharedSecret: sharedSecret,
     );
 
-    if (!disableHostkeyVerification) {
-      final verified = _verifyHostkey(
-        keyBytes: hostkey,
-        signatureBytes: hostSignature,
-        exchangeHash: exchangeHash,
+    // The server's signature over the exchange hash is checked at every key
+    // exchange, with no way to switch it off: it is the proof that the server
+    // holds the private half of the host key it showed. A constructor flag,
+    // "disableHostkeyVerification", used to skip it ("which can be slow in
+    // debug mode"). Nothing set it; whoever did would have taken any host
+    // that merely showed a trusted host's public key, while onVerifyHostKey
+    // still ran and looked like the check (found in a security review of
+    // August 2026).
+    final verified = _verifyHostkey(
+      keyBytes: hostkey,
+      signatureBytes: hostSignature,
+      exchangeHash: exchangeHash,
+    );
+    if (!verified) {
+      throw SSHHostkeyError(
+        'Signature verification failed',
+        fault: SSHHostkeyFault.notSigned,
+        duringRekey: _hostkeyVerified,
       );
-      if (!verified) {
-        throw SSHHostkeyError(
-          'Signature verification failed',
-          fault: SSHHostkeyFault.notSigned,
-          duringRekey: _hostkeyVerified,
-        );
-      }
     }
 
     // Re-key host-key pinning: after the initial exchange the server's host
@@ -2611,6 +2726,7 @@ class SSHTransport {
     _kexInProgress = false;
     _sentKexInit = false;
     _kex = null;
+    _stopRekeyWait();
 
     // Report kex completion with duration.
     final startTime = _kexStartTime;
@@ -2623,9 +2739,11 @@ class SSHTransport {
     // Flush any pending packets
     final pending = List<Uint8List>.from(_rekeyPendingPackets);
     _rekeyPendingPackets.clear();
+    _rekeyPendingBytes = 0;
     for (final packet in pending) {
       sendPacket(packet);
     }
+    _keysChangeOver();
   }
 
   /// Initiates a client-side re-key operation. This can be called

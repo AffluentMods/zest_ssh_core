@@ -37,6 +37,10 @@ List<(Object, String)> errorsSaid() => [
         'SSHKeyDecodeError(Failed to decode private key, FormatException: not a key)',
       ),
       (SSHKeyDecryptError('Invalid passphrase'), 'SSHKeyDecryptError(Invalid passphrase, null)'),
+      (
+        SSHKeyOnSecurityKeyError('sk-ssh-ed25519@openssh.com'),
+        'SSHKeyOnSecurityKeyError(The private key of sk-ssh-ed25519@openssh.com is on a security key)',
+      ),
       (SSHChannelOpenError(2, 'Connection refused'), 'SSHChannelOpenError(2: Connection refused)'),
       (SSHChannelRequestError('Failed to start shell'), 'SSHChannelRequestError(Failed to start shell)'),
       (SSHHostkeyError('Hostkey verification failed'), 'SSHHostkeyError(Hostkey verification failed)'),

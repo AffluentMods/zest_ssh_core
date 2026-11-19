@@ -5,6 +5,23 @@ import 'dart:typed_data';
 import 'package:zest_ssh_core/src/socket/ssh_socket_js.dart'
     if (dart.library.io) 'package:zest_ssh_core/src/socket/ssh_socket_io.dart';
 
+/// A socket that knows the address of the peer it is connected to: the
+/// platform's own TCP socket ([SSHSocket.connect]). Not part of [SSHSocket]
+/// itself, so nothing that implements that has to change.
+///
+/// Implement it only where the peer IS the SSH server. A socket that reaches
+/// the server through something else (a jump host's forwarded channel, a SOCKS
+/// proxy, an HTTP CONNECT proxy) must not implement it, or must give null:
+/// its TCP peer is the jump host or the proxy, not the server, and an app may
+/// send to [remoteAddress] as the server's own address (ZestSSH's built-in
+/// Mosh sends its UDP there, and a proxy's address would take it elsewhere).
+abstract interface class SSHSocketPeer {
+  /// The address the socket reached ("192.0.2.10", "2001:db8::10"): what a
+  /// host name was resolved to and connected to. Null once that is no longer
+  /// known (the socket closed).
+  String? get remoteAddress;
+}
+
 abstract class SSHSocket {
   /// Connects using the platform native socket transport.
   ///

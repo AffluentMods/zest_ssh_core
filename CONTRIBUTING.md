@@ -66,4 +66,7 @@ dart analyze
 dart test
 ```
 
+Tests tagged `integration` sign in to public SSH test hosts on the internet, so `dart test` skips them
+(`dart_test.yaml`). Run them only on purpose: `dart test --run-skipped -t integration`.
+
 GitHub Actions runs the same on every push and pull request (`.github/workflows/test.yml`).

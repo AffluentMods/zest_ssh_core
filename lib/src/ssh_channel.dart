@@ -86,6 +86,12 @@ class SSHChannelController {
   /// An [AsyncQueue] of pending request replies from the remote side.
   final _requestReplyQueue = AsyncQueue<bool>();
 
+  /// How many requests on this channel went out asking for a reply and have
+  /// not had it. A reply when none is owed is dropped: each was kept for as
+  /// long as the channel lasted and answered a later request in place of
+  /// its own reply (found in a security review, November 2026).
+  var _repliesOwed = 0;
+
   /// true if we have sent an EOF message to the remote side.
   var _hasSentEOF = false;
 
@@ -105,8 +111,20 @@ class SSHChannelController {
     if (_done.isCompleted) {
       throw _endedBecause ?? SSHStateError('Channel is closed');
     }
+    _repliesOwed++;
     sendMessage(request);
     return await _requestReplyQueue.next;
+  }
+
+  /// A reply to a request on this channel: to whoever waits for one, and
+  /// dropped where no request is owed one.
+  void _reply(bool granted) {
+    if (_repliesOwed == 0) {
+      printDebug?.call('SSHChannel: a reply to a request that was not made, dropped');
+      return;
+    }
+    _repliesOwed--;
+    _requestReplyQueue.add(granted);
   }
 
   /// The channel has ended: no reply will come for a request that still
@@ -162,13 +180,24 @@ class SSHChannelController {
     );
   }
 
+  /// Whether X11 forwarding was asked for on this channel, the server has
+  /// not said no, and the channel is still open on this side. Only then
+  /// does the connection take an `x11` channel the server opens: a server
+  /// that opens one on a connection that never asked is refused.
+  bool get asksForX11 => _asksForX11 && !_done.isCompleted && !_hasSentClose;
+  var _asksForX11 = false;
+
   Future<bool> sendX11Req({
     bool singleConnection = false,
     String authenticationProtocol = 'MIT-MAGIC-COOKIE-1',
     required String authenticationCookie,
     int screenNumber = 0,
   }) async {
-    return _ask(
+    // Marked before the request goes out, so that a channel the server
+    // opens right behind its yes (in the same read) is taken; a no takes
+    // it back.
+    _asksForX11 = true;
+    final granted = await _ask(
       SSH_Message_Channel_Request.x11(
         recipientChannel: remoteId,
         wantReply: true,
@@ -178,6 +207,8 @@ class SSHChannelController {
         x11ScreenNumber: screenNumber,
       ),
     );
+    if (!granted) _asksForX11 = false;
+    return granted;
   }
 
   Future<bool> sendAgentForwardingRequest() async {
@@ -338,12 +369,12 @@ class SSHChannelController {
 
   void _handleRequestSuccessMessage() {
     printDebug?.call('SSHChannel._handleRequestSuccessMessage');
-    _requestReplyQueue.add(true);
+    _reply(true);
   }
 
   void _handleRequestFailureMessage() {
     printDebug?.call('SSHChannel._handleRequestFailureMessage');
-    _requestReplyQueue.add(false);
+    _reply(false);
   }
 
   void _handleEOFMessage() {

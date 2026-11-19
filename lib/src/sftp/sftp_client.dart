@@ -47,10 +47,20 @@ class SftpClient {
     // thrown at nobody: whoever asks for it, or makes a request, gets it.
     _handshake.future.ignore();
     _startHandshake();
-    _channel.stream.listen(_handleData, onDone: _handleChannelDone);
+    _incoming = _channel.stream.listen(_handleData, onDone: _handleChannelDone);
   }
 
+  late final StreamSubscription<SSHChannelData> _incoming;
+
   final _buffer = ChunkBuffer();
+
+  /// Bytes held of what the server sent, past which the channel is read no
+  /// further while replies that came whole wait to be handed out (see
+  /// [_handlePackets]).
+  static const int maxHeldBytes = 1024 * 1024;
+
+  /// Whether reading the channel waits for the replies held to be handed out.
+  bool _held = false;
 
   /// How many bytes from the server are held, not yet read as packets. For
   /// tests.
@@ -170,12 +180,39 @@ class SftpClient {
     await _close(dir);
   }
 
+  /// The most names [listdir] takes from one directory unless it is told
+  /// otherwise: more than any folder a person lists holds, and a few hundred
+  /// megabytes of memory at the most.
+  static const int defaultMaxListedNames = 1000000;
+
+  /// The most characters [listdir] takes from one directory, its names and long
+  /// names together. Two hundred and fifty-six for each of a million names is
+  /// more than a real folder comes to; a server can make each name megabytes.
+  static const int defaultMaxListedCharacters = 256 * 1024 * 1024;
+
   /// List the items of a directory. This is a convenience method wrapping
   /// [readdir].
-  Future<List<SftpName>> listdir(String path) async {
+  ///
+  /// A directory that has no end is the server's to claim (3,000,000 names and
+  /// still going, each piece asked for in turn), so a listing ends at [maxNames]
+  /// names or [maxCharacters] characters with a [SftpListingTooLongError], and
+  /// lets go of the directory. [readdir] has no limit: whoever reads it decides
+  /// when to stop.
+  Future<List<SftpName>> listdir(
+    String path, {
+    int maxNames = defaultMaxListedNames,
+    int maxCharacters = defaultMaxListedCharacters,
+  }) async {
     final result = <SftpName>[];
+    var characters = 0;
     await for (final names in readdir(path)) {
       result.addAll(names);
+      for (final name in names) {
+        characters += name.filename.length + name.longname.length;
+      }
+      if (result.length > maxNames || characters > maxCharacters) {
+        throw SftpListingTooLongError(path, maxNames);
+      }
     }
     return result;
   }
@@ -308,6 +345,8 @@ class SftpClient {
     }
     // What the server sent and was not read yet is nobody's any more.
     _buffer.clear();
+    // The channel's end, and whatever comes after, is read (and dropped).
+    _readOn();
   }
 
   /// The channel ended under the session: the connection ended (then with
@@ -587,6 +626,18 @@ class SftpClient {
     var dispatched = 0;
     while (_buffer.length >= lengthHeader) {
       if (dispatched >= _repliesPerTurn) {
+        // More replies came whole than are handed out in a turn. Past
+        // [maxHeldBytes] the channel is not read until they are: its window
+        // is not opened again meanwhile, so the server sends no more than
+        // what is left of it. The window was opened for every piece as it
+        // came, and a server sending replies of a few bytes, faster than 32
+        // a turn are handed out, filled the memory without a bound (47 MiB
+        // in 200 turns in a review of the SSH code). Only while whole
+        // replies wait: a reply that is still coming is read on.
+        if (!_held && _buffer.length >= maxHeldBytes) {
+          _held = true;
+          _incoming.pause();
+        }
         _scheduleDrain();
         return;
       }
@@ -607,6 +658,13 @@ class SftpClient {
       _handlePacket(payload);
       dispatched++;
     }
+    _readOn();
+  }
+
+  void _readOn() {
+    if (!_held) return;
+    _held = false;
+    _incoming.resume();
   }
 
   /// The start of [bytes] as someone can read it: its first line, at most

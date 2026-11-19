@@ -51,6 +51,11 @@ typedef SSHRemoteConnectionFilter = bool Function(String host, int port);
 
 typedef SSHX11ForwardHandler = void Function(SSHX11Channel channel);
 
+/// Decides whether an `x11` channel the server opens is taken, from where
+/// the server says the X client is ([originatorIP], [originatorPort]),
+/// before the channel is confirmed. Return false to refuse it.
+typedef SSHX11ChannelFilter = bool Function(String originatorIP, int originatorPort);
+
 // /// Function called when the host has sent additional host keys after the initial
 // /// key exchange.
 // typedef SSHHostKeysHandler = void Function(List<Uint8List>);
@@ -187,7 +192,20 @@ class SSHClient {
   final SSHAuthenticatedHandler? onAuthenticated;
 
   /// Function called when the server opens an incoming forwarded X11 channel.
+  ///
+  /// An `x11` channel is taken only where this is set and a session of this
+  /// connection asked for X11 forwarding (the `x11` of [shell] or
+  /// [execute], or [SSHChannel.sendX11Req]), the server did not say no,
+  /// and that session is still open; then only where [x11Filter], if set,
+  /// says yes. Anything else is refused (administratively prohibited)
+  /// before it is confirmed: a server cannot reach the user's X display on
+  /// a connection that never asked it to.
   final SSHX11ForwardHandler? onX11Forward;
+
+  /// Decides, before it is confirmed, whether an `x11` channel that passed
+  /// the checks of [onX11Forward] is taken. Null takes every such channel.
+  /// One that throws refuses it.
+  final SSHX11ChannelFilter? x11Filter;
 
   /// Optional handler for SSH agent forwarding requests.
   final SSHAgentHandler? agentHandler;
@@ -226,9 +244,6 @@ class SSHClient {
   /// extension. May not be called if the server does not support the extension.
   // final SSHHostKeysHandler? onHostKeys;
 
-  /// Allow to disable hostkey verification, which can be slow in debug mode.
-  final bool disableHostkeyVerification;
-
   /// How many bytes go out, or come in, under one set of keys before the
   /// client asks for new ones: a gigabyte where nothing is said
   /// ([SSHTransport.rekeyAfterBytes]).
@@ -244,6 +259,16 @@ class SSHClient {
   /// is said ([SSHTransport.kexInitPatience]). A server that sends none in
   /// that time ends the connection with [SSHHandshakeError.kexUnanswered].
   final Duration kexInitPatience;
+
+  /// How long an exchange of new keys after the first may take before the
+  /// connection is ended: 60 seconds where nothing is said
+  /// ([SSHTransport.rekeyPatience]).
+  final Duration rekeyPatience;
+
+  /// The most bytes of what is sent that wait for new keys before the
+  /// connection is ended: 64 MiB where nothing is said
+  /// ([SSHTransport.maxBytesAwaitingKeys]).
+  final int maxBytesAwaitingKeys;
 
   /// Identification string advertised during the SSH version exchange (the part
   /// after `SSH-2.0-`). Defaults to [kDefaultClientIdent]
@@ -283,14 +308,16 @@ class SSHClient {
     this.onUserauthBanner,
     this.onAuthenticated,
     this.onX11Forward,
+    this.x11Filter,
     this.agentHandler,
     this.onAgentForwardingRefused,
     this.keepAliveInterval = const Duration(seconds: 10),
     this.keepAliveMaxUnanswered = 3,
-    this.disableHostkeyVerification = false,
     this.rekeyAfterBytes = SSHTransport.defaultRekeyAfterBytes,
     this.rekeyAfterPackets = SSHTransport.defaultRekeyAfterPackets,
     this.kexInitPatience = SSHTransport.defaultKexInitPatience,
+    this.rekeyPatience = SSHTransport.defaultRekeyPatience,
+    this.maxBytesAwaitingKeys = SSHTransport.defaultMaxBytesAwaitingKeys,
     String ident = kDefaultClientIdent,
   }) : ident = _validateIdent(ident) {
     _diagnostics = SSHConnectionDiagnostics();
@@ -311,11 +338,12 @@ class SSHClient {
       onKexCompleted: _handleKexCompleted,
       onHostKeyReceived: _handleHostKeyReceived,
       onExtInfo: _handleExtInfo,
-      disableHostkeyVerification: disableHostkeyVerification,
       version: ident,
       rekeyAfterBytes: rekeyAfterBytes,
       rekeyAfterPackets: rekeyAfterPackets,
       kexInitPatience: kexInitPatience,
+      rekeyPatience: rekeyPatience,
+      maxBytesAwaitingKeys: maxBytesAwaitingKeys,
     );
 
     _transport.done.then(
@@ -376,6 +404,32 @@ class SSHClient {
   var _authenticationStarted = false;
 
   final _globalRequestReplyQueue = AsyncQueue<SSHMessage>();
+
+  /// How many requests of the connection's own (a remote forward asked for
+  /// or taken back, a keep-alive) went out asking for a reply and have not
+  /// had it. A reply when none is owed is dropped: each was kept, the whole
+  /// packet it came in with it, for as long as the connection lasted, and
+  /// answered the requests made after it in place of their own replies (a
+  /// security review, November 2026).
+  var _globalRepliesOwed = 0;
+
+  /// Sends [request], which asks for a reply, and waits for that reply.
+  Future<SSHMessage> _askGlobal(SSH_Message_Global_Request request) async {
+    _globalRepliesOwed++;
+    _sendMessage(request);
+    return await _globalRequestReplyQueue.next;
+  }
+
+  /// A reply to a request of the connection's own: to whoever waits for one,
+  /// and dropped where no request is owed one.
+  void _globalReply(SSHMessage reply) {
+    if (_globalRepliesOwed == 0) {
+      printDebug?.call('SSHClient: a reply to a request that was not made, dropped');
+      return;
+    }
+    _globalRepliesOwed--;
+    _globalRequestReplyQueue.add(reply);
+  }
 
   final _channelIdAllocator = SSHChannelIdAllocator();
 
@@ -459,6 +513,11 @@ class SSHClient {
   /// completed.
   String? get remoteVersion => _transport.remoteVersion;
 
+  /// The server's host key as it was verified when the connection was made;
+  /// null until the handshake has completed. What tells this server from
+  /// another at the same address.
+  Uint8List? get verifiedHostKey => _transport.verifiedHostKey;
+
   /// Request connections to a port on the other side be forwarded to the local
   /// side.
   /// Set [host] to null to listen on all interfaces, `"0.0.0.0"` to
@@ -478,8 +537,7 @@ class SSHClient {
     // Lisning on a random port if not specified.
     port ??= 0;
 
-    _sendMessage(SSH_Message_Global_Request.tcpipForward(host, port));
-    final reply = await _globalRequestReplyQueue.next;
+    final reply = await _askGlobal(SSH_Message_Global_Request.tcpipForward(host, port));
 
     if (reply is SSH_Message_Request_Failure) return null;
 
@@ -504,14 +562,12 @@ class SSHClient {
 
     if (!_remoteForwards.remove(forward)) return false;
 
-    _sendMessage(
+    final reply = await _askGlobal(
       SSH_Message_Global_Request.cancelTcpipForward(
         bindAddress: forward.host,
         bindPort: forward.port,
       ),
     );
-
-    final reply = await _globalRequestReplyQueue.next;
     if (reply is SSH_Message_Request_Failure) {
       return false;
     }
@@ -782,7 +838,9 @@ class SSHClient {
   /// false, the standard error of the command will be ignored.
   ///
   /// Use [runWithResult] when you need separate stdout/stderr bytes or exit
-  /// metadata (`exitCode`/`exitSignal`).
+  /// metadata (`exitCode`/`exitSignal`). It reads for as long and as much as
+  /// the server sends, and a timeout put on it stops only whoever waits: where
+  /// the server is not to decide that, [runCapped].
   Future<Uint8List> run(
     String command, {
     bool runInPty = false,
@@ -857,11 +915,71 @@ class SSHClient {
     );
   }
 
+  /// What [command] prints on its standard output, read for no longer than
+  /// [timeout] and for no more than [maxBytes], for a question put to a host
+  /// where the answer is a few lines: the answer of a hostile host can be
+  /// neither long nor late.
+  ///
+  /// At the limit the channel is closed and what fits is the answer. At the
+  /// timeout the channel is closed and this fails with a [TimeoutException].
+  /// Closed means it is over from this side, whatever the host goes on doing:
+  /// nothing more it sends is read, and its window is not opened again. (A
+  /// timeout put on [run] only stops whoever waits: the channel stays open,
+  /// its window goes on opening, and the bytes pile up for ever. 91 MB more
+  /// from a host added 195 MB to the app.) Its standard error is read and
+  /// dropped.
+  Future<Uint8List> runCapped(
+    String command, {
+    required int maxBytes,
+    required Duration timeout,
+  }) {
+    final answer = Completer<Uint8List>();
+    final output = BytesBuilder(copy: false);
+    SSHSession? session;
+    late final Timer deadline;
+
+    void finish([Object? error, StackTrace? stack]) {
+      if (answer.isCompleted) return;
+      deadline.cancel();
+      session?.destroy();
+      if (error != null) {
+        answer.completeError(error, stack);
+      } else {
+        answer.complete(output.takeBytes());
+      }
+    }
+
+    deadline = Timer(timeout, () {
+      finish(TimeoutException('No answer to the command in time', timeout));
+    });
+
+    execute(command).then((started) {
+      // (The channel opened after all, with nobody waiting any more.)
+      if (answer.isCompleted) {
+        started.destroy();
+        return;
+      }
+      session = started;
+      started.stderr.listen((_) {}, onError: (Object _) {});
+      started.stdout.listen(
+        (chunk) {
+          if (answer.isCompleted) return;
+          final room = maxBytes - output.length;
+          output.add(chunk.length <= room ? chunk : Uint8List.sublistView(chunk, 0, room));
+          if (output.length >= maxBytes) finish();
+        },
+        onDone: finish,
+        onError: finish,
+      );
+    }, onError: finish);
+
+    return answer.future;
+  }
+
   /// Send a empty message to the server to keep the connection alive.
   Future<void> ping() async {
     await _authenticated.future;
-    _sendMessage(SSH_Message_Global_Request.keepAlive());
-    await _globalRequestReplyQueue.next;
+    await _askGlobal(SSH_Message_Global_Request.keepAlive());
   }
 
   /// Shutdown the entire SSH connection. Sessions and channels will also be
@@ -1246,13 +1364,13 @@ class SSHClient {
   void _handleGlobalRequestSuccess(Uint8List payload) {
     final message = SSH_Message_Request_Success.decode(payload);
     printTrace?.call('<- $socket: $message');
-    _globalRequestReplyQueue.add(message);
+    _globalReply(message);
   }
 
   void _handleGlobalRequestFailure(Uint8List payload) {
     final message = SSH_Message_Request_Failure.decode(payload);
     printTrace?.call('<- $socket: $message');
-    _globalRequestReplyQueue.add(message);
+    _globalReply(message);
   }
 
   void _handleChannelOpen(Uint8List payload) {
@@ -1353,14 +1471,37 @@ class SSHClient {
   void _handleX11ChannelOpen(SSH_Message_Channel_Open message) {
     printDebug?.call('SSHClient._handleX11ChannelOpen');
 
-    if (onX11Forward == null) {
-      final reply = SSH_Message_Channel_Open_Failure(
+    void refuse(String why) {
+      printDebug?.call('SSHClient: refusing x11 channel: $why');
+      _sendMessage(SSH_Message_Channel_Open_Failure(
         recipientChannel: message.senderChannel,
-        reasonCode: 1, // SSH_OPEN_ADMINISTRATIVELY_PROHIBITED
-        description: 'x11 forwarding not enabled',
-      );
-      _sendMessage(reply);
-      return;
+        reasonCode:
+            SSH_Message_Channel_Open_Failure.codeAdministrativelyProhibited,
+        description: why,
+      ));
+    }
+
+    if (onX11Forward == null) {
+      return refuse('x11 forwarding not enabled');
+    }
+
+    // Only on a connection that asked for X11 forwarding, on a session that
+    // is still open and was not refused it. A server that opens one anyway
+    // would otherwise reach the user's X display through the handler.
+    if (!_channels.values.any((channel) => channel.asksForX11)) {
+      return refuse('x11 forwarding not requested');
+    }
+
+    final filter = x11Filter;
+    if (filter != null) {
+      bool taken;
+      try {
+        taken = filter(message.originatorIP ?? '', message.originatorPort ?? 0);
+      } catch (e) {
+        printDebug?.call('SSHClient: x11Filter threw: $e');
+        taken = false;
+      }
+      if (!taken) return refuse('rejected by filter');
     }
 
     final localChannelId = _channelIdAllocator.allocate();
@@ -1439,6 +1580,14 @@ class SSHClient {
   void _handleChannelConfirmation(Uint8List payload) {
     final message = SSH_Message_Channel_Confirmation.decode(payload);
     printTrace?.call('<- $socket: $message');
+    // Only for a channel this side asked for and has not heard about yet. Any
+    // other confirmation is the server's own idea: each one made a channel,
+    // with no limit (200,000 of them added 144 MB to the app), and one could
+    // take the place of a channel that was open.
+    if (!_channelOpenReplyWaiters.containsKey(message.recipientChannel)) {
+      printDebug?.call('SSHClient: a confirmation for no open that is waiting: ${message.recipientChannel}');
+      return;
+    }
     // Register the channel synchronously BEFORE completing the future.
     // CHANNEL_DATA for this channel may arrive in the same TCP segment as
     // the CONFIRMATION. If we defer registration to the async continuation
@@ -1856,6 +2005,11 @@ class SSHClient {
   ) async {
     final message = await _waitChannelOpenReply(localChannelId);
     if (message is SSH_Message_Channel_Open_Failure) {
+      // A channel the server refused is none: its number is free again. It
+      // was kept for as long as the connection lasted, and after 65,535
+      // refusals (a forward to a database that is down, tried again every
+      // second, gets there in a day) the connection could open nothing.
+      _channelIdAllocator.release(localChannelId);
       throw SSHChannelOpenError(message.reasonCode, message.description);
     }
 

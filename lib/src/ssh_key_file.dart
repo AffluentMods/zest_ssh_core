@@ -84,6 +84,8 @@ abstract class OpenSSHKeyFile {
           OpenSSHEd448KeyPair.readFrom(reader);
         case 'ecdsa-sha2-nistp256' || 'ecdsa-sha2-nistp384' || 'ecdsa-sha2-nistp521':
           OpenSSHEcdsaKeyPair.readFrom(reader);
+        case OpenSSHSkKeyPair.ed25519Type || OpenSSHSkKeyPair.ecdsaType:
+          OpenSSHSkKeyPair.readFrom(type, reader);
         default:
           throw UnsupportedError('Unsupported key type: $type');
       }
