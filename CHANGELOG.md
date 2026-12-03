@@ -3,6 +3,42 @@
 This is the changelog for `zest_ssh_core`. For the history of dartssh2 up to the fork point, see
 `CHANGELOG-dartssh2.md`.
 
+## Unreleased (as ZestSSH 5.1.0 ships it; the version and client ident stay 0.4.0)
+
+### Added
+
+- **OpenSSH host certificates**, offered only where a client is given an `SSHHostCertificateTrust`
+  (the authorities trusted for the host, those removed, and the name the host was reached by): the
+  certificate kinds are offered ahead of the plain kinds, a certificate is read strictly
+  (PROTOCOL.certkeys), the exchange is checked with the key it certifies under that kind's rules, and
+  the certificate counts only where its authority is trusted and not removed, its signature is good and
+  not ssh-rsa (SHA-1), it is a host certificate valid now (five minutes of clock skew), it names the host
+  exactly among its principals, and it has no critical option. With no trust nothing offered or taken
+  changes.
+
+### Security
+
+- **An agent channel is taken only where a session asked for the agent and the server set it up.** An
+  `auth-agent@openssh.com` channel opened on a connection whose sessions never asked, or whose server had
+  said no, is refused (administratively prohibited).
+- **Nothing of a sign-in runs once it is over or the connection has ended:** a signature a slow key
+  finishes after the server hung up is not sent, no other method is started, and a late
+  USERAUTH_FAILURE, message 60 or second SERVICE_ACCEPT starts nothing.
+- **An answer that comes after the sign-in moved on is dropped.** A password, new password,
+  keyboard-interactive answer or key signature that arrives once the sign-in went on to another attempt
+  or method is not sent as that later attempt's.
+- **The socket is not read while more than 8 MiB wait to be handled** (resumed under 2 MiB), so a server
+  that sends packets faster than they are decrypted cannot grow the backlog without bound.
+
+### Fixed
+
+- **Packets of up to 256 KiB are taken on receive**, as OpenSSH takes them, so a login banner over about
+  34 KB no longer ends the connection. What this side sends stays within 32768 bytes.
+- **A large SFTP write keeps at most 32 chunks in flight** (it started every 32 KB chunk at once), stops
+  at the first error and reports it once the chunks under way end.
+- **SFTP attributes with only one of owner and group, or only one of the two times, are refused** where
+  they made a short, malformed packet.
+
 ## 0.4.0 - 2026-11-20
 
 ### Added

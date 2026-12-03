@@ -227,13 +227,13 @@ void main() {
     final ended = transport.done.then((_) {}, onError: (Object e) {
       endedWith = e;
     });
-    // A version line, and four bytes that say a hundred thousand bytes follow.
-    server.sendRaw([...latin1.encode('${PlayedServer.version}\r\n'), 0x00, 0x01, 0x86, 0xa0, 0x00, 0x00]);
+    // A version line, and four bytes that say a mebibyte follows (more than the 256 KiB a packet may have).
+    server.sendRaw([...latin1.encode('${PlayedServer.version}\r\n'), 0x00, 0x10, 0x00, 0x00, 0x00, 0x00]);
     await ended.timeout(PlayedServer.patience);
     expect(
       endedWith,
       isA<SSHPacketError>()
-          .having((e) => e.message, 'what it says', 'Packet too long: 100000')
+          .having((e) => e.message, 'what it says', 'Packet too long: 1048576')
           .having((e) => e.damaged, 'changed on the way', isFalse),
     );
   });

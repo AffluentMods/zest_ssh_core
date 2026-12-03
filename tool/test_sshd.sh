@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Starts the seven local OpenSSH servers the integration tests of this package
+# Starts the eight local OpenSSH servers the integration tests of this package
 # log in to (test/kex/pq_kex_interop_test.dart, test/kex/rekey_interop_test.dart,
 # test/src/ssh_waiters_test.dart, test/src/ssh_agent_refused_test.dart,
 # test/src/ssh_keepalive_test.dart, test/src/sftp/sftp_real_server_test.dart,
 # test/src/ssh_server_text_test.dart, test/src/ssh_exit_status_test.dart,
-# test/src/ssh_forward_local_test.dart).
+# test/src/ssh_forward_local_test.dart, test/src/ssh_host_certificate_openssh_test.dart).
 #
 # They run as the ordinary user, on the loopback address only, each with a
 # host key of its own, and take six client keys made here: one that may do
@@ -46,6 +46,14 @@
 # ZESTSSH_TEST_GCM_SSHD_PORT    a seventh one, whose only ciphers are the
 #                               two AES-GCM ones, as a server that is set
 #                               up strictly may have it (default 2289)
+# ZESTSSH_TEST_HOSTCERT_SSHD_PORT an eighth one, which shows host
+#                               certificates (Ed25519 and RSA) that a host
+#                               authority made here (host_ca) signed for
+#                               127.0.0.1 and localhost (default 2283)
+# ZESTSSH_TEST_LONGBANNER_SSHD_PORT a ninth one, whose notice before sign-in
+#                               is about 100 KB long, more than one packet of
+#                               32 KB, as OpenSSH sends a Banner file of up
+#                               to 1 MiB (default 2281)
 #
 # The tests find the servers by the same variables, and skip themselves when
 # the servers are not there.
@@ -59,6 +67,8 @@ onetry_port="${ZESTSSH_TEST_ONETRY_SSHD_PORT:-2293}"
 sha512_port="${ZESTSSH_TEST_SHA512_SSHD_PORT:-2291}"
 sha1_port="${ZESTSSH_TEST_SHA1_SSHD_PORT:-2285}"
 gcm_port="${ZESTSSH_TEST_GCM_SSHD_PORT:-2289}"
+hostcert_port="${ZESTSSH_TEST_HOSTCERT_SSHD_PORT:-2283}"
+longbanner_port="${ZESTSSH_TEST_LONGBANNER_SSHD_PORT:-2281}"
 mode="${1:-}"
 sshd="$(command -v sshd || true)"
 [ -n "$sshd" ] || sshd=/usr/sbin/sshd
@@ -128,6 +138,8 @@ if [ "$mode" != "add" ]; then
   stop_one "$dir/sha512"
   stop_one "$dir/sha1"
   stop_one "$dir/gcm"
+  stop_one "$dir/hostcert"
+  stop_one "$dir/longbanner"
 fi
 if [ "$mode" = "stop" ]; then
   echo "stopped"
@@ -198,4 +210,26 @@ start_one "$dir/sha1" "$sha1_port" "PubkeyAcceptedAlgorithms ssh-ed25519,ssh-rsa
 # The seventh server has the two AES-GCM ciphers and no other: a client that
 # does not offer them has nothing in common with it.
 start_one "$dir/gcm" "$gcm_port" "Ciphers aes256-gcm@openssh.com,aes128-gcm@openssh.com"
+# The eighth server shows host certificates: its Ed25519 and RSA host keys,
+# each certified by a host authority made here for 127.0.0.1 and localhost.
+# The authority's private key stays in this folder, as the user one's does.
+[ -f "$dir/host_ca" ] || ssh-keygen -q -t ed25519 -N "" -C "zest_ssh_core test host authority" -f "$dir/host_ca"
+mkdir -p "$dir/hostcert"
+chmod 700 "$dir/hostcert"
+[ -f "$dir/hostcert/host_ed25519" ] || ssh-keygen -q -t ed25519 -N "" -f "$dir/hostcert/host_ed25519"
+[ -f "$dir/hostcert/host_rsa" ] || ssh-keygen -q -t rsa -b 3072 -N "" -f "$dir/hostcert/host_rsa"
+for k in host_ed25519 host_rsa; do
+  [ -f "$dir/hostcert/$k-cert.pub" ] || ssh-keygen -q -s "$dir/host_ca" -h -I "zest_ssh_core test $k"     -n 127.0.0.1,localhost -V always:forever "$dir/hostcert/$k.pub"
+done
+start_one "$dir/hostcert" "$hostcert_port" "HostKey $dir/hostcert/host_rsa
+HostCertificate $dir/hostcert/host_ed25519-cert.pub
+HostCertificate $dir/hostcert/host_rsa-cert.pub"
+# The ninth server's notice is 1600 numbered lines of 63 bytes: 100800 bytes,
+# in one packet of its own.
+mkdir -p "$dir/longbanner"
+: > "$dir/longbanner/issue"
+for i in $(seq 1 1600); do
+  printf 'Line %04d of a long notice before sign-in, as some hosts have.\n' "$i" >> "$dir/longbanner/issue"
+done
+start_one "$dir/longbanner" "$longbanner_port" "Banner $dir/longbanner/issue"
 echo "log in as $(id -un) with the key $dir/client_ed25519"

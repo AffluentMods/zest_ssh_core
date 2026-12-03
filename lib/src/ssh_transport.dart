@@ -52,6 +52,19 @@ typedef SSHHostkeyVerifyHandler = FutureOr<bool> Function(
   Uint8List keyBlob,
 );
 
+/// Function called to verify a host that showed a host certificate (where
+/// host certificates were offered: [SSHHostCertificateTrust]), in place of
+/// [SSHHostkeyVerifyHandler]. [type] and [keyBlob] are the host's key as a
+/// plain key, the one the certificate certifies: what a pin of the host's
+/// key is compared with. [certificate] is what the certificate came to. The
+/// host has proven by then that it holds [keyBlob]: its signature of the
+/// exchange was checked with it.
+typedef SSHHostCertificateVerifyHandler = FutureOr<bool> Function(
+  String type,
+  Uint8List keyBlob,
+  SSHHostCertificateCheck certificate,
+);
+
 typedef SSHTransportReadyHandler = void Function();
 
 typedef SSHPacketHandler = void Function(Uint8List payload);
@@ -106,7 +119,25 @@ class SSHTransport {
 
   /// Function called when the hostkey has been received. Returns true if the
   /// hostkey is valid, false to reject key and disconnect.
+  ///
+  /// **Security warning:** if this is left null (and [onVerifyHostCertificate]
+  /// is not used), any host key is accepted automatically, leaving the
+  /// connection open to man-in-the-middle attacks. Always supply a verifier in
+  /// production code.
   final SSHHostkeyVerifyHandler? onVerifyHostKey;
+
+  /// The certificate authorities trusted for the host, and the name it was
+  /// reached by. Where it offers certificates
+  /// ([SSHHostCertificateTrust.offersCertificates]), host certificate kinds
+  /// are offered ahead of the plain kinds of [algorithms], and a certificate
+  /// the host shows is checked against it; otherwise (and where it is null)
+  /// nothing of it changes what is offered or taken.
+  final SSHHostCertificateTrust? hostCertificates;
+
+  /// Called in place of [onVerifyHostKey] where the host showed a
+  /// certificate. Where it is null, [onVerifyHostKey] is called with the
+  /// certified key alone, and the certificate counts for nothing.
+  final SSHHostCertificateVerifyHandler? onVerifyHostCertificate;
 
   /// Function called when the transport is ready to send data.
   final SSHTransportReadyHandler? onReady;
@@ -163,6 +194,8 @@ class SSHTransport {
     this.printTrace,
     this.algorithms = const SSHAlgorithms(),
     this.onVerifyHostKey,
+    this.hostCertificates,
+    this.onVerifyHostCertificate,
     this.onReady,
     this.onPacket,
     this.onVersionExchange,
@@ -376,6 +409,14 @@ class SSHTransport {
   /// A hash value of various parameters (defined in rfc4253). Kept to derive the
   /// cipher IV, cipher key and MAC key.
   Uint8List? _exchangeHash;
+
+  /// The kinds of host key this side offers: those of [algorithms], with the
+  /// certificate kind of each put ahead of them where [hostCertificates]
+  /// offers certificates (a client's only).
+  late final List<SSHHostkeyType> _hostkeysOffered =
+      isClient && (hostCertificates?.offersCertificates ?? false)
+          ? SSHHostkeyType.withCertificatesFirst(algorithms.hostkey)
+          : algorithms.hostkey;
 
   /// Whether the hostkey of the server has been verified. This is always false
   /// when the transport is acting as a server.
@@ -930,9 +971,34 @@ class SSHTransport {
   int get bytesReceived => _bytesReceived;
   int _bytesReceived = 0;
 
+  /// The most bytes from the other side held here before they are handled.
+  /// Past it the socket is not read until [_resumeReadingBelow] is left: the
+  /// packets are handled in turns (see [_processPackets]), and a line that
+  /// brings them faster than they are decrypted made what waited grow
+  /// without end, until the system ended the app, every other session in it
+  /// too. Not read, the socket leaves the rest with the other side, as TCP
+  /// does with a reader that is busy.
+  static const int _maxBuffered = 8 * 1024 * 1024;
+
+  /// Where reading starts again once [_maxBuffered] was passed.
+  static const int _resumeReadingBelow = 2 * 1024 * 1024;
+
+  /// Whether the socket is not read for now ([_maxBuffered]).
+  bool _readingPaused = false;
+
+  void _resumeReading() {
+    if (!_readingPaused || _buffer.length >= _resumeReadingBelow) return;
+    _readingPaused = false;
+    _socketSubscription?.resume();
+  }
+
   void _onSocketData(Uint8List data) {
     _bytesReceived += data.length;
     _buffer.add(data);
+    if (!_readingPaused && _buffer.length > _maxBuffered) {
+      _readingPaused = true;
+      _socketSubscription?.pause();
+    }
     try {
       _processData();
     } on SSHError catch (e, stackTrace) {
@@ -1102,6 +1168,7 @@ class SSHTransport {
 
         handling = SSHMessage.readMessageId(payload);
         _handleMessage(payload);
+        _resumeReading();
 
         // What came in under keys is counted, and new keys are asked for
         // when it is time. (A NEWKEYS has just put the counts at nought.)
@@ -1159,6 +1226,9 @@ class SSHTransport {
       );
     } finally {
       _processingPackets = false;
+      // (Where reading was paused, what is left is less than one packet of
+      // the longest kind, far below where reading starts again.)
+      if (!isClosed) _resumeReading();
     }
   }
 
@@ -1811,7 +1881,9 @@ class SSHTransport {
   static String _keyKindAgreedOn(SSHHostkeyType agreed) =>
       agreed == SSHHostkeyType.rsaSha256 || agreed == SSHHostkeyType.rsaSha512
           ? SSHRsaPublicKey.type
-          : agreed.name;
+          // A host certificate's kind is the one it carries itself: for RSA,
+          // ssh-rsa-cert-v01@openssh.com under each of its three names.
+          : agreed.certificateBlobType ?? agreed.name;
 
   /// Refuses a key that says it is of another kind than was agreed on (RFC
   /// 4253, 7.1: the server shows a key of the algorithm that was chosen).
@@ -1845,6 +1917,26 @@ class SSHTransport {
     Uint8List signatureBytes,
     Uint8List exchangeHash,
   ) {
+    // A host certificate: the exchange is signed by the key it certifies,
+    // and checked as a plain key of that kind is, with every rule of it (the
+    // kind of signature, the length of an RSA key). What the certificate
+    // says is checked once this has held ([SSHHostCertificate.check]); a
+    // certificate whose key did not sign the exchange ends the connection
+    // here, as a plain key that did not would.
+    final plain = agreed.plainKind;
+    if (plain != null) {
+      final SSHHostCertificate certificate;
+      try {
+        certificate = SSHHostCertificate.parse(keyBytes);
+      } on FormatException catch (e) {
+        throw SSHHostkeyError(
+          'The host certificate could not be read: ${_asSaid(e.message, 160)}',
+          fault: SSHHostkeyFault.noKey,
+        );
+      }
+      _requireHostKeyOfTheKindAgreedOn(plain, certificate.publicKey);
+      return _signedByHostKey(plain, certificate.publicKey, signatureBytes, exchangeHash);
+    }
     switch (agreed) {
       case SSHHostkeyType.ed448:
         final publicKey = SSHEd448PublicKey.decode(keyBytes);
@@ -2004,7 +2096,7 @@ class SSHTransport {
 
     final message = SSH_Message_KexInit(
       kexAlgorithms: kexNames,
-      serverHostKeyAlgorithms: algorithms.hostkey.toNameList(),
+      serverHostKeyAlgorithms: _hostkeysOffered.toNameList(),
       encryptionClientToServer: algorithms.cipher.toNameList(),
       encryptionServerToClient: algorithms.cipher.toNameList(),
       macClientToServer: algorithms.mac.toNameList(),
@@ -2321,7 +2413,7 @@ class SSHTransport {
       isServer: isServer,
     );
     _hostkeyType = SSHKexUtils.selectAlgorithm(
-      localAlgorithms: algorithms.hostkey,
+      localAlgorithms: _hostkeysOffered,
       remoteAlgorithms: message.serverHostKeyAlgorithms,
       isServer: isServer,
     );
@@ -2350,7 +2442,7 @@ class SSHTransport {
       throw _nothingInCommon('key exchange', algorithms.kex, message.kexAlgorithms);
     }
     if (_hostkeyType == null) {
-      throw _nothingInCommon('host key', algorithms.hostkey, message.serverHostKeyAlgorithms);
+      throw _nothingInCommon('host key', _hostkeysOffered, message.serverHostKeyAlgorithms);
     }
     if (_clientCipherType == null) {
       throw _nothingInCommon('client cipher', algorithms.cipher, message.encryptionClientToServer);
@@ -2564,7 +2656,25 @@ class SSHTransport {
     _sessionId ??= exchangeHash;
     _sharedSecret = sharedSecret;
 
-    final fingerprint = MD5Digest().process(hostkey);
+    // A host certificate: the key it certifies is the host's key, as a pin
+    // of it knows it, and the certificate is checked against the authorities
+    // trusted for the host. (It read, and its key signed the exchange:
+    // [_verifyHostkey].)
+    var keyType = _hostkeyType!.name;
+    var keyBlob = hostkey;
+    SSHHostCertificateCheck? certificate;
+    final plainKind = _hostkeyType!.plainKind;
+    if (plainKind != null) {
+      final parsed = SSHHostCertificate.parse(hostkey);
+      keyType = plainKind.name;
+      keyBlob = parsed.publicKey;
+      if (!_hostkeyVerified) {
+        certificate = parsed.check(hostCertificates ?? SSHHostCertificateTrust(authorities: const [], hostName: ''));
+        printDebug?.call('SSHTransport host certificate: $certificate');
+      }
+    }
+
+    final fingerprint = MD5Digest().process(keyBlob);
 
     // Format fingerprint as colon-separated hex for event reporting.
     final fingerprintHex = fingerprint
@@ -2578,10 +2688,15 @@ class SSHTransport {
     }
 
     // Pass the RAW host key blob (not the MD5 digest) so the app computes
-    // the standard OpenSSH SHA256 fingerprint and stores the real key.
-    final userVerified = onVerifyHostKey != null
-        ? onVerifyHostKey!(_hostkeyType!.name, hostkey)
-        : true;
+    // the standard OpenSSH SHA256 fingerprint and stores the real key. A
+    // host certificate goes to [onVerifyHostCertificate] with what it came
+    // to, where that is set.
+    final certificateHandler = onVerifyHostCertificate;
+    final userVerified = certificate != null && certificateHandler != null
+        ? certificateHandler(keyType, keyBlob, certificate)
+        : onVerifyHostKey != null
+            ? onVerifyHostKey!(keyType, keyBlob)
+            : true;
 
     Future.value(userVerified).then(
       (verified) {

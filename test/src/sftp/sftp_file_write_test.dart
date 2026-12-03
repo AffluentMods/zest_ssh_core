@@ -165,6 +165,68 @@ void main() {
     expect(written, content);
     expect(writer.progress, content.length);
   });
+
+  test('writeBytes bounds in-flight chunks to maxConcurrentWrites and writes all bytes', () async {
+    final harness = await _Harness.started();
+    final file = await harness.opened('/srv/app/blob.bin');
+    final content = Uint8List.fromList([for (var i = 0; i < 10 * 32768 + 123; i++) (i * 17 + 5) % 256]);
+    final done = watch(file.writeBytes(content, offset: 64, maxConcurrentWrites: 4));
+
+    await harness.settle();
+    expect(harness.writes(), hasLength(4), reason: 'at most 4 chunks on the wire at once');
+    expect(done(), 'waiting');
+
+    final written = Uint8List(content.length);
+    var answered = 0;
+    while (done() == 'waiting') {
+      final writes = harness.writes().toList();
+      expect(writes.length - answered, lessThanOrEqualTo(4));
+      if (answered == writes.length) {
+        await harness.settle();
+        continue;
+      }
+      final write = writes[answered++];
+      written.setRange(write.offset - 64, write.offset - 64 + write.data.length, write.data);
+      harness.answer(write);
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(done(), 'done');
+    expect(answered, 11);
+    expect(written, content);
+  });
+
+  test('writeBytes stops launching chunks on refusal and leaks no uncaught errors', () async {
+    expect(
+      await thrownAtNobody(() async {
+        final harness = await _Harness.started();
+        final file = await harness.opened('/srv/app/blob.bin');
+        final content = Uint8List(6 * 32768);
+        final done = watch(file.writeBytes(content, maxConcurrentWrites: 2));
+
+        await harness.settle();
+        final initial = harness.writes().toList();
+        expect(initial, hasLength(2));
+
+        harness.refuse(initial[0], 'No space left on device');
+        harness.refuse(initial[1], 'No space left on device');
+        await harness.settle();
+        await harness.settle();
+
+        expect(done(), isA<SftpStatusError>().having((e) => e.message, 'message', 'No space left on device'));
+        expect(harness.writes(), hasLength(2), reason: 'no more chunks sent after refusal');
+      }),
+      isEmpty,
+    );
+  });
+
+  test('writeBytes rejects maxConcurrentWrites below 1', () async {
+    final harness = await _Harness.started();
+    final file = await harness.opened('/srv/app/blob.bin');
+    await expectLater(
+      file.writeBytes(Uint8List(10), maxConcurrentWrites: 0),
+      throwsRangeError,
+    );
+  });
 }
 
 /// An SFTP client whose server is played by the test.

@@ -94,5 +94,24 @@ void main() {
       expect(attrs.isFile, isFalse);
       expect(attrs.type, SftpFileType.symbolicLink);
     });
+
+    test('writeTo refuses half of a uid/gid or atime/mtime pair', () {
+      expect(
+        () => SftpFileAttrs(userID: 1000).writeTo(SSHMessageWriter()),
+        throwsArgumentError,
+      );
+      expect(
+        () => SftpFileAttrs(groupID: 1000).writeTo(SSHMessageWriter()),
+        throwsArgumentError,
+      );
+      expect(
+        () => SftpFileAttrs(accessTime: 1700000000).writeTo(SSHMessageWriter()),
+        throwsArgumentError,
+      );
+      expect(
+        () => SftpFileAttrs(modifyTime: 1700000100).writeTo(SSHMessageWriter()),
+        throwsArgumentError,
+      );
+    });
   });
 }

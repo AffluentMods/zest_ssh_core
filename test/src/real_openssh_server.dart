@@ -31,6 +31,11 @@ class RealOpenSshServer {
   /// aes128-gcm@openssh.com, as a server that is set up strictly may have it.
   factory RealOpenSshServer.gcmOnly() => RealOpenSshServer._at('ZESTSSH_TEST_GCM_SSHD_PORT', 2289, '/gcm');
 
+  /// The one that shows host certificates, which the host authority at
+  /// [hostAuthorityPath] signed for 127.0.0.1 and localhost.
+  factory RealOpenSshServer.hostCertificates() =>
+      RealOpenSshServer._at('ZESTSSH_TEST_HOSTCERT_SSHD_PORT', 2283, '/hostcert');
+
   factory RealOpenSshServer._at(String portVariable, int port, String folder) {
     final env = Platform.environment;
     final user = env['ZESTSSH_TEST_SSHD_USER'] ?? env['USERNAME'] ?? env['USER'] ?? '';
@@ -64,6 +69,10 @@ class RealOpenSshServer {
   /// The RSA key the server takes, where it takes the kind of signature the
   /// key signs in with.
   String get rsaKeyPath => '$dir/client_bare_rsa';
+
+  /// The public key of the authority that signed the host certificates of
+  /// [RealOpenSshServer.hostCertificates].
+  String get hostAuthorityPath => '$dir/host_ca.pub';
 
   /// Why the server cannot be used, for a test to skip itself with, or null
   /// where it can.

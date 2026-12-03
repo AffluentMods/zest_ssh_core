@@ -7,8 +7,13 @@ final Random _secureRandom = Random.secure();
 
 /// Contains rfc4253 packet format related constants and helper functions.
 abstract class SSHPacket {
-  /// The maximum size of a packet including the header and MAC.
-  static const maxLength = 35000;
+  /// The maximum size of a packet taken from the other side, including the
+  /// header and MAC: 256 KiB, as OpenSSH takes (its PACKET_MAX_SIZE). A
+  /// server's notice before sign-in comes in one packet, and OpenSSH sends
+  /// a `Banner` file of up to 1 MiB that way: one over about 34 KB ended
+  /// the connection where the limit was 35000. What this side sends stays
+  /// within [maxPayloadLength], the channel packet size it names.
+  static const maxLength = 256 * 1024;
 
   /// The maximum size of uncompressed packet payload.
   static const maxPayloadLength = 32768;

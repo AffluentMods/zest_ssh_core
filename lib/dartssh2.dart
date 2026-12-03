@@ -10,6 +10,8 @@ export 'src/ssh_key_file.dart';
 // host-key class collides with a same-named class inside the app.
 export 'src/ssh_hostkey.dart' show SSHSignature;
 export 'src/hostkey/hostkey_rsa.dart' show SSHRsaSignatureType;
+export 'src/hostkey/host_certificate.dart'
+    show SSHHostCertificate, SSHHostCertificateCheck, SSHHostCertificateProblem, SSHHostCertificateTrust;
 export 'src/ssh_pem.dart';
 export 'src/ssh_session.dart';
 export 'src/ssh_signal.dart';

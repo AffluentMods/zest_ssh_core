@@ -245,22 +245,35 @@ class SftpFileAttrs {
   SftpFileType? get type => mode?.type;
 
   void writeTo(SSHMessageWriter writer) {
+    if ((userID != null) != (groupID != null)) {
+      throw ArgumentError(
+        'SftpFileAttrs: userID and groupID must both be set or both be null',
+      );
+    }
+    if ((accessTime != null) != (modifyTime != null)) {
+      throw ArgumentError(
+        'SftpFileAttrs: accessTime and modifyTime must both be set or both be null',
+      );
+    }
+
     var flags = 0;
     if (size != null) flags |= _Flags.size;
-    if (userID != null) flags |= _Flags.uidgid;
-    if (groupID != null) flags |= _Flags.uidgid;
+    if (userID != null && groupID != null) flags |= _Flags.uidgid;
     if (mode != null) flags |= _Flags.permissions;
-    if (accessTime != null) flags |= _Flags.acmodtime;
-    if (modifyTime != null) flags |= _Flags.acmodtime;
+    if (accessTime != null && modifyTime != null) flags |= _Flags.acmodtime;
     if (extended != null) flags |= _Flags.extended;
 
     writer.writeUint32(flags);
     if (size != null) writer.writeUint64(size!);
-    if (userID != null) writer.writeUint32(userID!);
-    if (groupID != null) writer.writeUint32(groupID!);
+    if (userID != null && groupID != null) {
+      writer.writeUint32(userID!);
+      writer.writeUint32(groupID!);
+    }
     if (mode != null) writer.writeUint32(mode!.value);
-    if (accessTime != null) writer.writeUint32(accessTime!);
-    if (modifyTime != null) writer.writeUint32(modifyTime!);
+    if (accessTime != null && modifyTime != null) {
+      writer.writeUint32(accessTime!);
+      writer.writeUint32(modifyTime!);
+    }
 
     if (extended != null) {
       writer.writeUint32(extended!.length);

@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:zest_ssh_core/src/http/http_client.dart';
 import 'package:zest_ssh_core/src/sftp/sftp_client.dart';
 import 'package:zest_ssh_core/src/dynamic_forward.dart';
+import 'package:zest_ssh_core/src/hostkey/host_certificate.dart' show SSHHostCertificateTrust;
 import 'package:zest_ssh_core/src/hostkey/hostkey_rsa.dart' show SSHRsaSignatureType;
 import 'package:zest_ssh_core/src/ssh_algorithm.dart';
 import 'package:zest_ssh_core/src/ssh_agent.dart';
@@ -157,9 +158,22 @@ class SSHClient {
   final SSHAlgorithms algorithms;
 
   /// Function called when the first host key is received. Return true to accept
-  /// the host key, false to reject it and close the connection. If this is
-  /// null, the host key is accepted automatically.
+  /// the host key, false to reject it and close the connection.
+  ///
+  /// **Security warning:** if this is left null (and [onVerifyHostCertificate]
+  /// is not used), any host key is accepted automatically, leaving the
+  /// connection open to man-in-the-middle attacks. Always supply a verifier in
+  /// production code.
   final SSHHostkeyVerifyHandler? onVerifyHostKey;
+
+  /// The certificate authorities trusted for the host, and the name it was
+  /// reached by ([SSHTransport.hostCertificates]). Null, or empty lists,
+  /// leave what is offered and taken exactly as it is without.
+  final SSHHostCertificateTrust? hostCertificates;
+
+  /// Called in place of [onVerifyHostKey] where the host showed a host
+  /// certificate ([SSHTransport.onVerifyHostCertificate]).
+  final SSHHostCertificateVerifyHandler? onVerifyHostCertificate;
 
   /// List of key pairs to use for authentication. Set this field to enable
   /// authentication with public key. They are tried in this order: the
@@ -301,6 +315,8 @@ class SSHClient {
     this.printTrace,
     this.algorithms = const SSHAlgorithms(),
     this.onVerifyHostKey,
+    this.hostCertificates,
+    this.onVerifyHostCertificate,
     this.identities,
     this.onPasswordRequest,
     this.onChangePasswordRequest,
@@ -331,6 +347,8 @@ class SSHClient {
       printTrace: printTrace,
       algorithms: algorithms,
       onVerifyHostKey: onVerifyHostKey,
+      hostCertificates: hostCertificates,
+      onVerifyHostCertificate: onVerifyHostCertificate,
       onReady: _handleTransportReady,
       onPacket: _handlePacket,
       onVersionExchange: _handleVersionExchange,
@@ -1177,6 +1195,12 @@ class SSHClient {
     final message = SSH_Message_Service_Accept.decode(payload);
     printTrace?.call('<- $socket: $message');
 
+    // A second one, after the sign-in is over, starts nothing.
+    if (_signInOver) {
+      printDebug?.call('SSHClient: ignoring SERVICE_ACCEPT after the sign-in');
+      return;
+    }
+
     // Defence in depth behind the transport's pre-handshake gate: only act
     // on a SERVICE_ACCEPT we actually asked for. An unsolicited one is how a
     // man-in-the-middle tricks the client into starting authentication -
@@ -1228,6 +1252,10 @@ class SSHClient {
     final message = SSH_Message_Userauth_Failure.decode(payload);
     printTrace?.call('<- $socket: $message');
     printDebug?.call('SSHClient._handleUserauthFailure');
+    if (_signInOver) {
+      printDebug?.call('SSHClient: ignoring USERAUTH_FAILURE after the sign-in');
+      return;
+    }
     _eventController.add(SSHEventAuthMethodFailed(
       method: _currentAuthMethod?.name ?? 'unknown',
     ));
@@ -1243,6 +1271,10 @@ class SSHClient {
 
   void _handleUserauthIntermidiate(Uint8List payload) {
     printDebug?.call('SSHClient._handleUserauthIntermidiate');
+    if (_signInOver) {
+      printDebug?.call('SSHClient: ignoring message 60 after the sign-in');
+      return;
+    }
 
     switch (_currentAuthMethod) {
       case SSHAuthMethod.publicKey:
@@ -1288,11 +1320,15 @@ class SSHClient {
     final message = SSH_Message_Userauth_Passwd_ChangeReq.decode(payload);
     printTrace?.call('<- $socket: $message');
 
+    final attempt = _authAttemptCount;
     // No handler (the app sets none): the next way of signing in, as a
     // handler that answers nothing does (dartssh2 #253). It threw before, and
     // a server asking for a new password (an expired one) ended the
     // connection with an internal error.
     final response = await onChangePasswordRequest?.call(message.prompt);
+    if (_signInOver || _authAttemptCount != attempt || _currentAuthMethod != SSHAuthMethod.password) {
+      return;
+    }
     if (response == null) return _tryNextAuthMethod();
 
     _sendMessage(SSH_Message_Userauth_Request.newPassword(
@@ -1326,9 +1362,17 @@ class SSHClient {
       return _tryNextAuthMethod();
     }
 
+    final attempt = _authAttemptCount;
+    final round = _keyboardInteractiveRounds;
     final responses = await onUserInfoRequest!(
       SSHUserInfoRequest(message.name, message.instruction, message.prompts),
     );
+    if (_signInOver ||
+        _authAttemptCount != attempt ||
+        _currentAuthMethod != SSHAuthMethod.keyboardInteractive ||
+        _keyboardInteractiveRounds != round) {
+      return;
+    }
 
     if (responses == null) return _tryNextAuthMethod();
 
@@ -1536,14 +1580,20 @@ class SSHClient {
     );
   }
 
+  /// An agent channel the server opens is taken only where a session of
+  /// this connection asked for agent forwarding and the server set it up
+  /// ([_agentForwardingGiven]), as an X11 channel only where a session asked
+  /// for X11. A connection whose sessions never asked (one that opens only
+  /// SFTP or forwards), or whose server said no, is not made to sign for
+  /// the server.
   void _handleAgentChannelOpen(SSH_Message_Channel_Open message) {
     final handler = agentHandler;
-    if (handler == null) {
+    if (handler == null || !_agentForwardingGiven) {
       final reply = SSH_Message_Channel_Open_Failure(
         recipientChannel: message.senderChannel,
         reasonCode:
             SSH_Message_Channel_Open_Failure.codeAdministrativelyProhibited,
-        description: 'agent forwarding not enabled',
+        description: handler == null ? 'agent forwarding not enabled' : 'agent forwarding not requested',
       );
       _sendMessage(reply);
       return;
@@ -1723,8 +1773,17 @@ class SSHClient {
         serverSignatureAlgorithms: _transport.serverSignatureAlgorithms,
       );
 
+  /// The sign-in is over (it succeeded, or failed and was said), or the
+  /// connection has ended: nothing of it runs any more. A key that signs
+  /// slowly (a security key waiting for a touch, an agent that asks) can
+  /// finish after the server closed the connection; its signature is then
+  /// not sent, and no other way of signing in is tried (a password asked
+  /// for a connection that is gone, a sign-in ended a second time).
+  bool get _signInOver => _authenticated.isCompleted || isClosed;
+
   void _tryNextAuthMethod() {
     printDebug?.call('SSHClient._tryNextAuthenticationMethod');
+    if (_signInOver) return;
 
     _authAttemptCount++;
     if (_authAttemptCount > _maxAuthAttempts) {
@@ -1780,7 +1839,11 @@ class SSHClient {
     _diagnostics.authMethodsTried.add('password');
     _eventController.add(const SSHEventAuthMethodAttempted(method: 'password'));
 
+    final attempt = _authAttemptCount;
     final password = await onPasswordRequest!();
+    if (_signInOver || _authAttemptCount != attempt || _currentAuthMethod != SSHAuthMethod.password) {
+      return;
+    }
     if (password == null) {
       _tryNextAuthMethod();
       return;
@@ -1896,7 +1959,11 @@ class SSHClient {
     // socket IO before producing a signature. Software keys override
     // [SSHKeyPair.signAsync] to a synchronous return, so the await
     // is effectively free for the in-process case.
+    final attempt = _authAttemptCount;
     keyPair.signAsync(challenge).then((sig) {
+      if (_signInOver || _authAttemptCount != attempt || _currentAuthMethod != SSHAuthMethod.publicKey) {
+        return;
+      }
       _sendMessage(
         SSH_Message_Userauth_Request.publicKey(
           username: username,
@@ -1906,6 +1973,9 @@ class SSHClient {
         ),
       );
     }).catchError((Object error, StackTrace stack) {
+      if (_signInOver || _authAttemptCount != attempt || _currentAuthMethod != SSHAuthMethod.publicKey) {
+        return;
+      }
       // A user-cancelled touch prompt, or an optional software identity that
       // couldn't sign, shouldn't tear down the whole connection - fall
       // through to the next identity/method.

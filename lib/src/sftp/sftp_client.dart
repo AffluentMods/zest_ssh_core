@@ -973,19 +973,69 @@ class SftpFile {
   }
 
   /// Writes [data] to the file starting at [offset].
-  Future<void> writeBytes(Uint8List data, {int offset = 0}) async {
-    const maxChunkSize = 32 * 1024;
-    var bytesSent = 0;
-    final futures = <Future<void>>[];
-    while (bytesSent < data.length) {
-      final chunkSize = min(data.length - bytesSent, maxChunkSize);
-      final chunkBegin = bytesSent;
-      final chunkEnd = chunkBegin + chunkSize;
-      final chunk = Uint8List.sublistView(data, chunkBegin, chunkEnd);
-      futures.add(_writeChunk(chunk, offset: offset + bytesSent));
-      bytesSent += chunkSize;
+  ///
+  /// At most [maxConcurrentWrites] 32 KB chunks are kept in flight at once so a
+  /// large buffer does not flood the channel or the server's request queue.
+  Future<void> writeBytes(
+    Uint8List data, {
+    int offset = 0,
+    int maxConcurrentWrites = 32,
+  }) async {
+    if (maxConcurrentWrites < 1) {
+      throw RangeError.value(
+        maxConcurrentWrites,
+        'maxConcurrentWrites',
+        'must be at least 1',
+      );
     }
-    await Future.wait(futures);
+    const maxChunkSize = 32 * 1024;
+    if (data.isEmpty) return;
+    if (data.length <= maxChunkSize) {
+      await _writeChunk(data, offset: offset);
+      return;
+    }
+
+    var bytesSent = 0;
+    final inFlight = <Future<void>>{};
+    Object? firstError;
+    StackTrace? firstStack;
+
+    void launch(Uint8List chunk, int chunkOffset) {
+      late final Future<void> tracked;
+      tracked = _writeChunk(chunk, offset: chunkOffset).then(
+        (_) {},
+        onError: (Object error, StackTrace stack) {
+          if (firstError == null) {
+            firstError = error;
+            firstStack = stack;
+          }
+        },
+      ).whenComplete(() {
+        inFlight.remove(tracked);
+      });
+      inFlight.add(tracked);
+    }
+
+    while (bytesSent < data.length && firstError == null) {
+      while (inFlight.length < maxConcurrentWrites &&
+          bytesSent < data.length &&
+          firstError == null) {
+        final chunkSize = min(data.length - bytesSent, maxChunkSize);
+        final chunk = Uint8List.sublistView(data, bytesSent, bytesSent + chunkSize);
+        launch(chunk, offset + bytesSent);
+        bytesSent += chunkSize;
+      }
+      if (inFlight.isNotEmpty) {
+        await Future.any(inFlight);
+      }
+    }
+
+    if (inFlight.isNotEmpty) {
+      await Future.wait(inFlight.toList());
+    }
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError!, firstStack!);
+    }
   }
 
   /// Gets filesystem statistics that this file is on.
