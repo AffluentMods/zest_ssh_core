@@ -325,4 +325,194 @@ MAA=
           throwsFormatException);
     });
   });
+
+  group('PKCS#8 PRIVATE KEY support', () {
+    // Throwaway test keys generated with OpenSSL and cross-checked with ssh-keygen -y.
+    const pkcs8Ed25519 = '''-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEICb9Rh1Z8TTJOSXp/SWbFjcxcXr5AoF7NhjJI10Chryn
+-----END PRIVATE KEY-----''';
+    const pkcs8Ed25519Pub =
+        'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAII17MoTdTpHOuzlxuXp1WRLGxFLljPy2u7nhh9jsdOVd';
+
+    const pkcs8Rsa = '''-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCU9JwH7VU4aTk3
+ZLN6z/J3SOYwf5nt/xK8PAGxe0SyKbkdMGL8XOUk7l0zGmridXY92SYR1AnXT64v
+lQJSPu7t1xpOTIEb9J8RYtqhEQgGUN58V5AYmV7PZmR3DP1BLcil2Sg3VUZzMZ+r
+HXhP+z48FvmBozXr7OBkJJi4evF10DEhFB1kY6tHfTpkHgw+iXNBFqM4ReiS6rJS
+NAIYQgdjByIUH6bBdoUPWOxplut5ne5ebn7ico44Lw7fOzQeLGnNJHMF+pYjv5Vf
+ynfJ1/k5CXJUIm49A/NYcSAwD2UL6qFhZTyWMffZ5gD+XayhEsi1Qf/E3paeFcCp
+4zMrW+jdAgMBAAECggEAE9q894OHgfLomP0XvU19fK/fWuSPQH1o4mU/Noh/Qh40
+mfLqpse9FVyeWKLzT0cn4RuSKvsv6p6o0ZfTjOHtmA89ZuVkqjTDhR4/lQt/ndPm
+q/1B7D15OTzlNEcrdKYlIhIdfa6kqtMY/MZ7VHHhPEI1tLVsCQv0ZvTH1IMyryjC
+bHSUcTwQcmeDme5dVfWFMTjw4aTcwytdsiMIwAfpOF4LkoE+cxNA0zjQJjPPbK60
+2e1o/lG/vgxmXmZpyqgdFaiOasNcdaJVJy72Z/4OYiOxfIEYq0ObT7AsIPDZTBpT
+bMoPhMBlfCBl0Pc6SSBlwPMWUsRArlrX6GecDE19kwKBgQDE1Bu0jzODChPTmwaM
+ZarGpVXeURwzn2hYqFhPChEhOSZgWpv4dv4kv6K0ClYP3dFe1bmqiJeJJB0qVr9V
+HBQW7lngJEjPMaDsMOi36dc3Fl1pS5pJPcMhwSEI3dVKT8Pxrl34DR6hYjeLDh2S
+HS8Kf49f4Th7rjzPVyJNlF8lhwKBgQDBvDM24vnr8b7bVf6gLS/COpnGXaOEzQ5r
+uvsLkkghkp+Y5n1HY6NMHtcp4UTxOMVwO0mlbQOuAJ8TS9eT5UaPoLA5yGy9szEd
+c/s2qsFuroQ/xUXV1PE8otwavyRtBtzGyfIk2MogC8+E6u4dDe3E4ZwUmn/kYZUI
+nTCCTfxXewKBgB3H6hk7wZOGJtHRlwAPMfO0eHWW2CmHaQZhEluDLmxUdVYG36qM
+do+g30FWfwcPjOpIdDs1R5hcen05euGpyfBeSAL9+nY/EBYsoEmTfBi9rYyM/98t
+FSU6T4FD7027G+6pb1ZkxcmtTrIfhKHjAIcaHdtn/F/aUSEeEfajCHJpAoGAXTig
+8CUxmw3dB4+OkSaNF4m5GtFN8IX3DXGQgRXnbXgvIZSu7Z4NIoCoifdihCwMHR/6
+JQaawax83v0cg4bMeCobAgLmCDXkSUbYt4pcv1RsQH89RlJLriCzho85CNlHfMQJ
+px9FyzvDpDKjVwmvwo/I2cUqCwvFebqhb+H0rWcCgYEAsIYGf5h5HW+YWWvBoU31
+LRzEtp+Jo97gNXjr8Nl7EpZqP5MooJXIATmwSPIbgWeI3cfdPHzKGKW6HNvDoTaA
+sG81BV7v9BLT2yDwVQUDAAldgSfmIABe750NK4k763wvpVnBlaXwTlJJSXkpaABx
+pvdrHvoUEOtdTg/dmW7CVvY=
+-----END PRIVATE KEY-----''';
+    const pkcs8RsaPub =
+        'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCU9JwH7VU4aTk3ZLN6z/J3SOYwf5nt/xK8PAGxe0SyKbkdMGL8XOUk7l0zGmridXY92SYR1AnXT64vlQJSPu7t1xpOTIEb9J8RYtqhEQgGUN58V5AYmV7PZmR3DP1BLcil2Sg3VUZzMZ+rHXhP+z48FvmBozXr7OBkJJi4evF10DEhFB1kY6tHfTpkHgw+iXNBFqM4ReiS6rJSNAIYQgdjByIUH6bBdoUPWOxplut5ne5ebn7ico44Lw7fOzQeLGnNJHMF+pYjv5VfynfJ1/k5CXJUIm49A/NYcSAwD2UL6qFhZTyWMffZ5gD+XayhEsi1Qf/E3paeFcCp4zMrW+jd';
+
+    const pkcs8P256 = '''-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgL2QJWafl85GjcYh5
+ZLLi3u08Aol4BjiV0Go7pQo8A7uhRANCAATdwrZpEWeM3tCB7ejn2k04udyj7nmX
+QeZ9o/qHcphqxgaGJK4X6igJxKepLAOXoYPFTn+MBgyySESVB0c1N1wj
+-----END PRIVATE KEY-----''';
+    const pkcs8P256Pub =
+        'ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBN3CtmkRZ4ze0IHt6OfaTTi53KPueZdB5n2j+odymGrGBoYkrhfqKAnEp6ksA5ehg8VOf4wGDLJIRJUHRzU3XCM=';
+
+    const pkcs8P384 = '''-----BEGIN PRIVATE KEY-----
+MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDDMAp7O4JFxxowO3iGs
+bMlMIeV30waCUdXb11N55a5bFHe9YToVUMLt6QKG0L2wzU+hZANiAASXTY1iiPYl
+4GXJvef6gIq67q9rcsVZzncJxFEMvJ8zct2GFOhqyrx9GUrcU6YYvZO7YY80eEOX
+b+Td4Eruh0lMDPrY1jZPgawd62XWX8CKtx5nEBIk0GUFRYaKin2fouI=
+-----END PRIVATE KEY-----''';
+    const pkcs8P384Pub =
+        'ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBJdNjWKI9iXgZcm95/qAirrur2tyxVnOdwnEUQy8nzNy3YYU6GrKvH0ZStxTphi9k7thjzR4Q5dv5N3gSu6HSUwM+tjWNk+BrB3rZdZfwIq3HmcQEiTQZQVFhoqKfZ+i4g==';
+
+    const pkcs8P521 = '''-----BEGIN PRIVATE KEY-----
+MIHuAgEAMBAGByqGSM49AgEGBSuBBAAjBIHWMIHTAgEBBEIBoDMNfMRNfNrKXsNp
+WzH4IjMTF6NV9mmQLlYhGAMMHV+EOBoTDYRuQ2Ye1ivmhduE+Kx69v4K+XAvnXDx
+DNGX0zKhgYkDgYYABAECWsC10T9dK+XSzrsngXLNa2l5EDh9rIyI+AHXJ/MOsUMI
+Yd9YghHENW9kbmqJq2womnVqEVhzqf+IeU6VcAfL0gHU9ziaIGqLV7t19iRJvfGx
+hRaE4SyVg/eDyOsMfxPrVm6ej8u7UojS8p0mmdg20k1JLfBb0WuYWzwsviKQ8Ixh
+Lw==
+-----END PRIVATE KEY-----''';
+    const pkcs8P521Pub =
+        'ecdsa-sha2-nistp521 AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAIbmlzdHA1MjEAAACFBAECWsC10T9dK+XSzrsngXLNa2l5EDh9rIyI+AHXJ/MOsUMIYd9YghHENW9kbmqJq2womnVqEVhzqf+IeU6VcAfL0gHU9ziaIGqLV7t19iRJvfGxhRaE4SyVg/eDyOsMfxPrVm6ej8u7UojS8p0mmdg20k1JLfBb0WuYWzwsviKQ8IxhLw==';
+
+    const pkcs8X25519 = '''-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VuBCIEIJAsA6YyV+PCYWnbxYGC7NplYO1BC01IBrr/WIblRedL
+-----END PRIVATE KEY-----''';
+
+    String pubLine(SSHKeyPair pair) =>
+        '${pair.name} ${base64.encode(pair.toPublicKey().encode())}';
+
+    test('reads PKCS#8 Ed25519, matches ssh-keygen public key, and signs', () {
+      expect(SSHKeyPair.isEncryptedPem(pkcs8Ed25519), isFalse);
+      final pair = SSHKeyPair.fromPem(pkcs8Ed25519).single as OpenSSHEd25519KeyPair;
+      expect(pubLine(pair), pkcs8Ed25519Pub);
+      final data = Uint8List.fromList('sign-me-ed25519'.codeUnits);
+      final sig = pair.sign(data);
+      expect(sig.signature.length, 64);
+      // Leftover passphrase ignored on unencrypted PKCS#8 key.
+      expect(pubLine(SSHKeyPair.fromPem(pkcs8Ed25519, 'unused').single), pkcs8Ed25519Pub);
+      // Can be rewritten into OpenSSH format.
+      final rewritten = OpenSSHKeyFile.rewrite(pkcs8Ed25519);
+      expect(pubLine(SSHKeyPair.fromPem(rewritten).single), pkcs8Ed25519Pub);
+    });
+
+    test('reads PKCS#8 RSA, matches ssh-keygen public key, and signs', () {
+      expect(SSHKeyPair.isEncryptedPem(pkcs8Rsa), isFalse);
+      final pair = SSHKeyPair.fromPem(pkcs8Rsa).single as RsaPrivateKey;
+      expect(pubLine(pair), pkcs8RsaPub);
+      final data = Uint8List.fromList('sign-me-rsa'.codeUnits);
+      final sig = pair.sign(data);
+      expect(sig.type, 'rsa-sha2-256');
+      final rewritten = OpenSSHKeyFile.rewrite(pkcs8Rsa);
+      expect(pubLine(SSHKeyPair.fromPem(rewritten).single), pkcs8RsaPub);
+    });
+
+    test('reads PKCS#8 EC (nistp256, nistp384, nistp521), matches ssh-keygen, and signs', () {
+      for (final (pem, expectedPub, expectedCurve) in [
+        (pkcs8P256, pkcs8P256Pub, 'nistp256'),
+        (pkcs8P384, pkcs8P384Pub, 'nistp384'),
+        (pkcs8P521, pkcs8P521Pub, 'nistp521'),
+      ]) {
+        expect(SSHKeyPair.isEncryptedPem(pem), isFalse);
+        final pair = SSHKeyPair.fromPem(pem).single as OpenSSHEcdsaKeyPair;
+        expect(pair.curveId, expectedCurve);
+        expect(pubLine(pair), expectedPub);
+        final sig = pair.sign(Uint8List.fromList('sign-me-$expectedCurve'.codeUnits));
+        expect(sig.type, 'ecdsa-sha2-$expectedCurve');
+        final rewritten = OpenSSHKeyFile.rewrite(pem);
+        expect(pubLine(SSHKeyPair.fromPem(rewritten).single), expectedPub);
+      }
+    });
+
+    test('reads PKCS#8 EC key without embedded public key', () {
+      final pem = SSHPem.decode(pkcs8P256);
+      final outer = ASN1Parser(pem.content).nextObject() as ASN1Sequence;
+      final innerSeq = ASN1Parser((outer.elements[2] as ASN1OctetString).octets).nextObject() as ASN1Sequence;
+      final strippedInner = ASN1Sequence();
+      for (final el in innerSeq.elements) {
+        if (el.tag != 0xA1) strippedInner.add(el);
+      }
+      final rebuiltOuter = ASN1Sequence()
+        ..add(outer.elements[0])
+        ..add(outer.elements[1])
+        ..add(ASN1OctetString(strippedInner.encodedBytes));
+      final strippedPem = SSHPem('PRIVATE KEY', {}, rebuiltOuter.encodedBytes).encode(64);
+      final pair = SSHKeyPair.fromPem(strippedPem).single as OpenSSHEcdsaKeyPair;
+      expect(pair.curveId, 'nistp256');
+      expect(pubLine(pair), pkcs8P256Pub);
+    });
+
+    test('rejects unsupported PKCS#8 algorithm with UnsupportedError', () {
+      expect(
+        () => SSHKeyPair.fromPem(pkcs8X25519),
+        throwsA(isA<UnsupportedError>().having((e) => e.message, 'message', contains('1.3.101.110'))),
+      );
+    });
+
+    test('rejects malformed PKCS#8 with SSHKeyDecodeError', () {
+      const bad = '-----BEGIN PRIVATE KEY-----\nMAA=\n-----END PRIVATE KEY-----';
+      expect(() => SSHKeyPair.fromPem(bad), throwsA(isA<SSHKeyDecodeError>()));
+    });
+
+    test('ignores stray spaces when pasting PEM keys', () {
+      // Spaces around lines, tabs, NBSP, and spaces inside base64 lines.
+      final withSpaces = ed25519Private
+          .split('\n')
+          .map((l) => l.startsWith('-----') ? '  $l  \t' : '  ${l.length > 10 ? '${l.substring(0, 10)}   \u00A0${l.substring(10)}' : l}  ')
+          .join('\n');
+      final fromSpaces = SSHKeyPair.fromPem('\uFEFF$withSpaces').single;
+      final clean = SSHKeyPair.fromPem(ed25519Private).single;
+      expect(fromSpaces.toPublicKey().encode(), clean.toPublicKey().encode());
+
+      // Single-line space-collapsed paste.
+      final oneLine = pkcs8Ed25519.replaceAll('\n', '   ');
+      expect(pubLine(SSHKeyPair.fromPem(oneLine).single), pkcs8Ed25519Pub);
+
+      // Encrypted legacy RSA PEM with leading/trailing spaces on every line.
+      final encWithSpaces = rsaPrivateEncrypted.split('\n').map((l) => '  $l  ').join('\n');
+      expect(SSHKeyPair.isEncryptedPem(encWithSpaces), isTrue);
+      expect(SSHKeyPair.fromPem(encWithSpaces, rsaPassphrase).single.toPem(), rsaPrivate);
+    });
+
+    test('corrupt unencrypted OpenSSH key throws SSHKeyDecodeError, not SSHKeyDecryptError', () {
+      final pem = SSHPem.decode(ed25519Private);
+      final pairs = OpenSSHKeyPairs.decode(pem.content);
+      final broken = Uint8List.fromList(pairs.privateKeyBlob);
+      broken[0] ^= 0xFF; // break checkInt1 != checkInt2 on an unencrypted key
+      final brokenPem = OpenSSHKeyPairs(
+        cipherName: pairs.cipherName,
+        kdfName: pairs.kdfName,
+        kdfOptions: pairs.kdfOptions,
+        publicKeys: pairs.publicKeys,
+        privateKeyBlob: broken,
+      ).toPem();
+      expect(SSHKeyPair.isEncryptedPem(brokenPem), isFalse);
+      expect(
+        () => SSHKeyPair.fromPem(brokenPem),
+        throwsA(allOf(isA<SSHKeyDecodeError>(), isNot(isA<SSHKeyDecryptError>()))),
+      );
+      expect(
+        () => OpenSSHKeyFile.open(brokenPem),
+        throwsA(allOf(isA<SSHKeyDecodeError>(), isNot(isA<SSHKeyDecryptError>()))),
+      );
+    });
+  });
 }

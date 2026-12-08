@@ -3,7 +3,10 @@
 This is the changelog for `zest_ssh_core`. For the history of dartssh2 up to the fork point, see
 `CHANGELOG-dartssh2.md`.
 
-## Unreleased (as ZestSSH 5.1.0 ships it; the version and client ident stay 0.4.0)
+## 0.5.0 - 2026-12-08
+
+As ZestSSH 5.4.0 ships it. The client ident is `SSH-2.0-zest_ssh_core_0.5.0`. What ZestSSH 5.1.0 to 5.3.0
+shipped under the ident of 0.4.0 is listed here too.
 
 ### Added
 
@@ -15,6 +18,14 @@ This is the changelog for `zest_ssh_core`. For the history of dartssh2 up to the
   not ssh-rsa (SHA-1), it is a host certificate valid now (five minutes of clock skew), it names the host
   exactly among its principals, and it has no critical option. With no trust nothing offered or taken
   changes.
+- **Private keys in PKCS#8 form are read** (`-----BEGIN PRIVATE KEY-----`, RFC 5958, what OpenSSL and
+  several password managers write): Ed25519 (RFC 8410), RSA, and ECDSA on nistp256, nistp384 and
+  nistp521, through `SSHKeyPair.fromPem` and the new `Pkcs8KeyPair`. A public key the file carries is
+  checked against the private key for Ed25519 and ECDSA, an EC private value outside the curve's range is
+  refused, and an algorithm or curve it does not know is an `UnsupportedError`. Malformed DER is an
+  `SSHKeyDecodeError`. An encrypted PKCS#8 key (`-----BEGIN ENCRYPTED PRIVATE KEY-----`) is not read: its
+  PEM type is refused as unsupported, as before. `SSHKeyPair.isEncryptedPem` answers false for a PKCS#8
+  key it can read.
 
 ### Security
 
@@ -38,6 +49,19 @@ This is the changelog for `zest_ssh_core`. For the history of dartssh2 up to the
   at the first error and reports it once the chunks under way end.
 - **SFTP attributes with only one of owner and group, or only one of the two times, are refused** where
   they made a short, malformed packet.
+
+- **A damaged key is no longer taken for a wrong passphrase.** An unencrypted OpenSSH private key whose
+  two check numbers differ threw `SSHKeyDecryptError` ("Invalid private key"), the error of a passphrase
+  that did not open the key, so a caller asked for a passphrase the key never had.
+  `OpenSSHKeyPairs.getPrivateKeys` and `OpenSSHKeyFile.open` now throw `SSHKeyDecodeError` for it; an
+  encrypted key whose check numbers differ is still `SSHKeyDecryptError` ("Invalid passphrase").
+  `SSHKeyDecryptError` extends `SSHKeyDecodeError`, so a caller that catches the wider one sees no change;
+  one that catches only `SSHKeyDecryptError` no longer catches a damaged unencrypted key.
+- **A pasted PEM key with stray spaces is read.** `SSHPem.decode` drops a byte order mark, reads a
+  non-breaking space as a space, trims every line, takes spaces out of the base64 lines, and splits a key
+  that arrived with its header, body or footer on one line.
+- **An RSA private key whose sequence is too short is refused** as malformed, where reading its parts ran
+  past the end.
 
 ## 0.4.0 - 2026-11-20
 

@@ -69,7 +69,10 @@ abstract class OpenSSHKeyFile {
     final check1 = reader.readUint32();
     final check2 = reader.readUint32();
     if (check1 != check2) {
-      throw SSHKeyDecryptError(file.isEncrypted ? 'Invalid passphrase' : 'Invalid private key');
+      if (file.isEncrypted) {
+        throw SSHKeyDecryptError('Invalid passphrase');
+      }
+      throw SSHKeyDecodeError('Invalid private key');
     }
     // Each key read through, to find where the private part ends and its
     // padding starts.

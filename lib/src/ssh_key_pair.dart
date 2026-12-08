@@ -61,6 +61,9 @@ abstract class SSHKeyPair {
       case 'EC PRIVATE KEY':
         final pair = EcKeyPair.decode(pem);
         return [pair.getPrivateKeys(passphrase)];
+      case 'PRIVATE KEY':
+        final pair = Pkcs8KeyPair.decode(pem.content);
+        return [pair.getPrivateKey()];
       default:
         throw UnsupportedError('Unsupported key type: ${pem.type}');
     }
@@ -78,6 +81,9 @@ abstract class SSHKeyPair {
       case 'EC PRIVATE KEY':
         final pair = EcKeyPair.decode(pem);
         return pair.isEncrypted;
+      case 'PRIVATE KEY':
+        Pkcs8KeyPair.decode(pem.content);
+        return false;
       default:
         throw UnsupportedError('Unsupported key type: ${pem.type}');
     }
@@ -213,7 +219,7 @@ class OpenSSHKeyPairs {
       if (isEncrypted) {
         throw SSHKeyDecryptError('Invalid passphrase');
       } else {
-        throw SSHKeyDecryptError('Invalid private key');
+        throw SSHKeyDecodeError('Invalid private key');
       }
     }
 
@@ -950,6 +956,9 @@ class RsaPrivateKey implements SSHKeyPair, SSHRsaSignatureChoice {
     final parser = ASN1Parser(keyBlob);
 
     final sequence = parser.nextObject() as ASN1Sequence;
+    if (sequence.elements.length < 9) {
+      throw const FormatException('Invalid RSA private key sequence');
+    }
     final version = (sequence.elements[0] as ASN1Integer).valueAsBigInteger;
     final n = (sequence.elements[1] as ASN1Integer).valueAsBigInteger;
     final e = (sequence.elements[2] as ASN1Integer).valueAsBigInteger;
@@ -1115,5 +1124,239 @@ class EcKeyPair {
       default:
         throw UnsupportedError('Unsupported curve: $curveId');
     }
+  }
+}
+
+/// Unencrypted PKCS#8 `PrivateKeyInfo` (RFC 5958, `BEGIN PRIVATE KEY`).
+///
+/// Supports Ed25519 (RFC 8410), RSA (RFC 8017), and NIST ECDSA curves
+/// (nistp256, nistp384, nistp521; RFC 5480 / RFC 5915).
+class Pkcs8KeyPair {
+  static const _oidEd25519 = '1.3.101.112';
+  static const _oidRsa = '1.2.840.113549.1.1.1';
+  static const _oidEc = '1.2.840.10045.2.1';
+
+  static const _curveIdByOid = <String, String>{
+    '1.2.840.10045.3.1.7': 'nistp256',
+    '1.3.132.0.34': 'nistp384',
+    '1.3.132.0.35': 'nistp521',
+  };
+
+  final String algorithmOid;
+  final ASN1Object? algorithmParameters;
+  final Uint8List privateKeyOctets;
+  final Uint8List? publicKeyBytes;
+
+  const Pkcs8KeyPair({
+    required this.algorithmOid,
+    required this.algorithmParameters,
+    required this.privateKeyOctets,
+    this.publicKeyBytes,
+  });
+
+  factory Pkcs8KeyPair.decode(Uint8List derBytes) {
+    try {
+      final parser = ASN1Parser(derBytes);
+      final sequence = parser.nextObject();
+      if (sequence is! ASN1Sequence || sequence.elements.length < 3) {
+        throw const FormatException('Invalid PKCS#8 PrivateKeyInfo sequence');
+      }
+      final versionObj = sequence.elements[0];
+      if (versionObj is! ASN1Integer) {
+        throw const FormatException('Invalid PKCS#8 version');
+      }
+      final version = versionObj.valueAsBigInteger;
+      if (version != BigInt.zero && version != BigInt.one) {
+        throw FormatException('Unsupported PKCS#8 version: $version');
+      }
+      final algSeq = sequence.elements[1];
+      if (algSeq is! ASN1Sequence || algSeq.elements.isEmpty) {
+        throw const FormatException('Invalid PKCS#8 AlgorithmIdentifier');
+      }
+      final oidObj = algSeq.elements[0];
+      if (oidObj is! ASN1ObjectIdentifier) {
+        throw const FormatException('Missing PKCS#8 algorithm OID');
+      }
+      final oid = oidObj.identifier ?? oidObj.oi.join('.');
+      final params = algSeq.elements.length > 1 ? algSeq.elements[1] : null;
+      final keyObj = sequence.elements[2];
+      if (keyObj is! ASN1OctetString) {
+        throw const FormatException('Invalid PKCS#8 privateKey field');
+      }
+      Uint8List? outerPublic;
+      for (var i = 3; i < sequence.elements.length; i++) {
+        final el = sequence.elements[i];
+        // RFC 5958 v2 optional publicKey [1] IMPLICIT BIT STRING (tag 0x81).
+        if (el.tag == 0x81) {
+          final raw = el.valueBytes();
+          if (raw.isEmpty || raw[0] != 0) {
+            throw const FormatException('Invalid PKCS#8 publicKey bit string');
+          }
+          outerPublic = Uint8List.fromList(raw.sublist(1));
+        }
+      }
+      return Pkcs8KeyPair(
+        algorithmOid: oid,
+        algorithmParameters: params,
+        privateKeyOctets: keyObj.octets,
+        publicKeyBytes: outerPublic,
+      );
+    } on SSHKeyDecodeError {
+      rethrow;
+    } catch (e) {
+      throw SSHKeyDecodeError('Failed to decode PKCS#8 private key', e);
+    }
+  }
+
+  SSHKeyPair getPrivateKey() {
+    switch (algorithmOid) {
+      case _oidEd25519:
+        return _decodeEd25519();
+      case _oidRsa:
+        return _decodeRsa();
+      case _oidEc:
+        return _decodeEc();
+      default:
+        throw UnsupportedError('Unsupported PKCS#8 key algorithm: $algorithmOid');
+    }
+  }
+
+  OpenSSHEd25519KeyPair _decodeEd25519() {
+    try {
+      if (algorithmParameters != null) {
+        throw const FormatException('Ed25519 PKCS#8 parameters must be absent');
+      }
+      final inner = ASN1Parser(privateKeyOctets).nextObject();
+      if (inner is! ASN1OctetString || inner.octets.length != 32) {
+        throw const FormatException('Invalid Ed25519 CurvePrivateKey');
+      }
+      final seed = Uint8List.fromList(inner.octets);
+      final signingKey = ed25519.SigningKey.fromSeed(seed);
+      final publicKey = Uint8List.fromList(signingKey.verifyKey.asTypedList);
+      final privateKey = Uint8List.fromList(signingKey.asTypedList);
+      if (publicKeyBytes != null && !_bytesEqual(publicKeyBytes!, publicKey)) {
+        throw const FormatException('PKCS#8 Ed25519 public key does not match seed');
+      }
+      return OpenSSHEd25519KeyPair(publicKey, privateKey, '');
+    } catch (e) {
+      throw SSHKeyDecodeError('Failed to decode PKCS#8 Ed25519 private key', e);
+    }
+  }
+
+  RsaPrivateKey _decodeRsa() {
+    try {
+      if (algorithmParameters != null && algorithmParameters is! ASN1Null) {
+        throw const FormatException('Invalid RSA PKCS#8 algorithm parameters');
+      }
+      return RsaPrivateKey.decode(privateKeyOctets);
+    } catch (e) {
+      throw SSHKeyDecodeError('Failed to decode PKCS#8 RSA private key', e);
+    }
+  }
+
+  OpenSSHEcdsaKeyPair _decodeEc() {
+    String? curveOid;
+    if (algorithmParameters is ASN1ObjectIdentifier) {
+      final oidObj = algorithmParameters! as ASN1ObjectIdentifier;
+      curveOid = oidObj.identifier ?? oidObj.oi.join('.');
+    }
+
+    final ASN1Sequence innerSeq;
+    try {
+      final parsed = ASN1Parser(privateKeyOctets).nextObject();
+      if (parsed is! ASN1Sequence || parsed.elements.length < 2) {
+        throw const FormatException('Invalid PKCS#8 ECPrivateKey sequence');
+      }
+      innerSeq = parsed;
+    } catch (e) {
+      throw SSHKeyDecodeError('Failed to decode PKCS#8 EC private key', e);
+    }
+
+    Uint8List? embeddedPublic;
+    try {
+      for (var i = 2; i < innerSeq.elements.length; i++) {
+        final el = innerSeq.elements[i];
+        if (el.tag == 0xA0) {
+          final paramObj = ASN1Parser(el.valueBytes()).nextObject();
+          if (paramObj is ASN1ObjectIdentifier) {
+            final innerOid = paramObj.identifier ?? paramObj.oi.join('.');
+            if (curveOid != null && curveOid != innerOid) {
+              throw const FormatException('Conflicting EC curve OIDs in PKCS#8 key');
+            }
+            curveOid ??= innerOid;
+          }
+        } else if (el.tag == 0xA1) {
+          final pubObj = ASN1Parser(el.valueBytes()).nextObject();
+          if (pubObj is ASN1BitString) {
+            embeddedPublic = pubObj.contentBytes();
+          }
+        }
+      }
+    } catch (e) {
+      throw SSHKeyDecodeError('Failed to decode PKCS#8 EC private key', e);
+    }
+
+    if (curveOid == null) {
+      throw SSHKeyDecodeError('Missing EC curve OID in PKCS#8 private key');
+    }
+    final curveId = _curveIdByOid[curveOid];
+    if (curveId == null) {
+      throw UnsupportedError('Unsupported PKCS#8 EC curve: $curveOid');
+    }
+
+    try {
+      final versionObj = innerSeq.elements[0];
+      if (versionObj is! ASN1Integer || versionObj.valueAsBigInteger != BigInt.one) {
+        throw const FormatException('Invalid ECPrivateKey version');
+      }
+      final dObj = innerSeq.elements[1];
+      if (dObj is! ASN1OctetString || dObj.octets.isEmpty) {
+        throw const FormatException('Invalid ECPrivateKey scalar');
+      }
+      final d = decodeBigIntWithSign(1, dObj.octets);
+      final curve = _curveForId(curveId);
+      if (d <= BigInt.zero || d >= curve.n) {
+        throw const FormatException('EC private scalar out of range');
+      }
+      final derivedPoint = curve.G * d;
+      if (derivedPoint == null) {
+        throw const FormatException('Failed to derive public EC point');
+      }
+      final q = derivedPoint.getEncoded(false);
+
+      final checkPub = embeddedPublic ?? publicKeyBytes;
+      if (checkPub != null) {
+        final decoded = curve.curve.decodePoint(checkPub);
+        if (decoded == null || !_bytesEqual(decoded.getEncoded(false), q)) {
+          throw const FormatException('PKCS#8 EC public key does not match private key');
+        }
+      }
+
+      return OpenSSHEcdsaKeyPair(curveId, q, d, '');
+    } catch (e) {
+      throw SSHKeyDecodeError('Failed to decode PKCS#8 EC private key', e);
+    }
+  }
+
+  static ECDomainParameters _curveForId(String curveId) {
+    switch (curveId) {
+      case 'nistp256':
+        return ECCurve_secp256r1();
+      case 'nistp384':
+        return ECCurve_secp384r1();
+      case 'nistp521':
+        return ECCurve_secp521r1();
+      default:
+        throw UnsupportedError('Unsupported curve: $curveId');
+    }
+  }
+
+  static bool _bytesEqual(Uint8List a, Uint8List b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a[i] ^ b[i];
+    }
+    return diff == 0;
   }
 }

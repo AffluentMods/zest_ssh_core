@@ -142,6 +142,37 @@ void main() {
     }
 
     for (var i = 0; i < 200; i++) {
+      test('random PKCS#8 PEM blob #$i does not crash', () {
+        final length = rng.nextInt(1024);
+        final bytes = Uint8List.fromList(
+          List.generate(length, (_) => rng.nextInt(256)),
+        );
+
+        final pemText = '-----BEGIN PRIVATE KEY-----\n'
+            '${_base64Encode(bytes)}\n'
+            '-----END PRIVATE KEY-----';
+
+        try {
+          SSHKeyPair.fromPem(pemText);
+        } on FormatException {
+          // Expected
+        } on RangeError {
+          // Expected (must be before ArgumentError)
+        } on ArgumentError {
+          // Expected
+        } on StateError {
+          // Expected
+        } on UnsupportedError {
+          // Expected
+        } on SSHKeyDecodeError {
+          // Expected: controlled decode failure for malformed/garbage input.
+        } on TypeError {
+          // Expected
+        }
+      });
+    }
+
+    for (var i = 0; i < 200; i++) {
       test('isEncryptedPem with random input #$i does not crash', () {
         final length = rng.nextInt(2048);
         final chars = List.generate(length, (_) => rng.nextInt(128));
