@@ -1,0 +1,7 @@
+# GitGuardian: the files under test/ hold private keys made up for the tests (SSH key fixtures
+# inherited from dartssh2, and keys generated with OpenSSL only to check that each key format is
+# read). None of them opens anything, and none was ever used outside these tests.
+version: 2
+secret:
+  ignored_paths:
+    - "test/**"
